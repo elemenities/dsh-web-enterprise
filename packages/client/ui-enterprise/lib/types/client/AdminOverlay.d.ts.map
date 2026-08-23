@@ -1,1 +1,0 @@
-{"version":3,"file":"AdminOverlay.d.ts","sourceRoot":"","sources":["../../../src/client/AdminOverlay.tsx"],"names":[],"mappings":"AAAA,wEAAwE;AAExE,OAAO,EAA6D,KAAK,SAAS,EAAE,MAAM,OAAO,CAAA;AAMjG,OAAO,KAAK,EAAiB,aAAa,EAAuB,MAAM,UAAU,CAAA;AAQjF,iFAAiF;AACjF,wBAAgB,aAAa,CAAC,EAAE,GAAG,EAAE,YAAY,EAAE,EAAE;IAAE,GAAG,EAAE,aAAa,CAAC;IAAC,YAAY,EAAE,MAAM,CAAA;CAAE,GAAG,SAAS,CAwD5G"}
