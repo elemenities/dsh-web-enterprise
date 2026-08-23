@@ -1,0 +1,117 @@
+.root {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.identity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0 18px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.avatar {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-layer-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.account {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.account strong {
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account small {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.role {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 12px 0 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.tabs button {
+  display: inline-flex;
+  min-width: 0;
+  height: 34px;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tabs button:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.tabs button[aria-current='page'] {
+  border-color: var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.content {
+  min-width: 0;
+  padding-top: 18px;
+}
+
+@media (max-width: 720px) {
+  .identity {
+    padding-top: 0;
+  }
+
+  .tabs {
+    margin-inline: -4px;
+  }
+
+  .tabs button {
+    padding-inline: 9px;
+  }
+
+  .content {
+    padding-top: 14px;
+  }
+}

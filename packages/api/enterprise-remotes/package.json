@@ -1,0 +1,55 @@
+{
+  "name": "@duiba/dsh-api-enterprise-remotes",
+  "description": "Client Remote assembly for the optional Enterprise authentication and Session-access providers",
+  "version": "0.1.0-rc.5",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Chammoon/web-enterprise.git"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./invariant": {
+      "types": "./lib/types/invariant.d.ts",
+      "default": "./lib/invariant.js"
+    },
+    "./client": {
+      "types": "./lib/types/client/index.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes"
+      ],
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "license": "MIT",
+  "files": [
+    "lib",
+    "src"
+  ],
+  "dependencies": {
+    "@duiba/dsh-auth": "github:Chammoon/web-enterprise#path:packages/core/auth",
+    "@duiba/dsh-host-auth-local": "github:Chammoon/web-enterprise#path:packages/host/auth-local",
+    "@duiba/dsh-host-session-access-enterprise": "github:Chammoon/web-enterprise#path:packages/host/session-access-enterprise",
+    "@duiba/dsh-session-access": "github:Chammoon/web-enterprise#path:packages/core/session-access",
+    "@deepseek-ai/dsh-typert-protocol": "*"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-api-remotes": "*",
+    "@deepseek-ai/dsh-invariants": "*"
+  },
+  "private": true
+}

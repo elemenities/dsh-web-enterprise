@@ -1,0 +1,20 @@
+{
+  "extends": "../../../tsconfig.base.client.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    { "path": "../../../vendor/cordis" },
+    { "path": "../remotes/tsconfig.client.json" },
+    { "path": "../../core/auth" },
+    { "path": "../../core/session-access" },
+    { "path": "../../host/auth-local" },
+    { "path": "../../host/session-access-enterprise" },
+    { "path": "../../runtime-diagnostics/invariants" },
+    { "path": "../../typert/protocol" }
+  ]
+}

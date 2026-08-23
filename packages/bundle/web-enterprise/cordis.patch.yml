@@ -1,0 +1,51 @@
+# The dsh-web-enterprise bundle patch: enterprise admission control layered
+# over dsh-base + dsh-web-app. Rows here override earlier layers by id and
+# insert the enterprise providers; a patch replaces the targeted row's whole
+# config, so each row restates every key it owns.
+#
+# Transport admission (the authentication fence, RPC authorization, stream
+# filtering) lives in the enterprise connection carrier below; it fails
+# closed when the auth service is absent, so no startup-ordering pin on the
+# webserver row is needed.
+
+# The stock /api carrier has no admission control; the enterprise carrier
+# below replaces it wholesale.
+- id: connection
+  disabled: true
+
+- insert:
+    # enterprise: /api carrier with the authentication fence, pre-dispatch RPC
+    # authorization policies, index-read visibility projection, ownership
+    # ledger hooks, and per-principal stream filtering.
+    - id: connection-enterprise
+      name: '@duiba/dsh-client-connection-enterprise'
+      inject: [webRuntime]
+      config:
+        trustedHosts: !!js ctx.webRuntime.trustedHosts
+
+    # Local accounts: scrypt passwords, cookie sessions, the /login page, and
+    # the self-serve auth routes. `bootstrapAdminPassword` is optional — when
+    # omitted on a fresh domain, a one-time password is generated and logged.
+    - id: auth-local
+      name: '@duiba/dsh-host-auth-local'
+      config:
+        sessionIdleSeconds: 604800
+        sessionAbsoluteSeconds: 2592000
+        bootstrapAdminPassword: !!js process.env.DSH_BOOTSTRAP_ADMIN_PASSWORD
+
+    # Generated browser Remote descriptors for the optional Host providers.
+    - id: enterprise-remotes
+      name: '@duiba/dsh-api-enterprise-remotes'
+
+    # The enterprise browser surface: identity badge with sign-out plus the
+    # account, sharing, and RBAC controls under the standard Settings page.
+    - id: ui-enterprise
+      name: '@duiba/dsh-client-ui-enterprise'
+
+    # Session visibility: the ownership ledger and group-namespaced sharing.
+    # Composed after auth-local so the write-verb guard registers against a
+    # settled auth seam.
+    - id: session-access
+      name: '@duiba/dsh-host-session-access-enterprise'
+      config:
+        personalWorkspaceRoot: !!js dshHomePath('personal-workspaces')

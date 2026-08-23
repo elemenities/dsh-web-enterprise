@@ -1,0 +1,1 @@
+{"version":3,"file":"typert.remote-client.d.ts","names":["beginWorkspaceCreation","cancelWorkspaceCreation","library","myShares","sessionAccess","workspaceCreationScopes"],"sources":["../src/remote.ts"],"sourcesContent":[null],"mappings":";;;;;;;;;;IAgHEA,sB;IAWAC,uB;IAaMC,O;IAzDNC,Q;IAWAC,a;IAYAC,uB;;;IAUAL,4C;IAWAC,6C;IAaMC,6B;IAzDNC,8B;IAWAC,mC;IAYAC,6C","ignoreList":[]}

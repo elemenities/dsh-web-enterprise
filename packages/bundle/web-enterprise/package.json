@@ -1,0 +1,48 @@
+{
+  "name": "@duiba/dsh-web-enterprise",
+  "description": "The dsh enterprise bundle: local-accounts authentication over the web composition, pinning the webserver on the auth service so listening cannot precede admission control",
+  "version": "0.1.0-rc.5",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Chammoon/web-enterprise.git"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./invariant": {
+      "types": "./lib/types/invariant.d.ts",
+      "default": "./lib/invariant.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "src",
+    "cordis.patch.yml"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@duiba/dsh-api-enterprise-remotes": "github:Chammoon/web-enterprise#path:packages/api/enterprise-remotes",
+    "@duiba/dsh-client-connection-enterprise": "github:Chammoon/web-enterprise#path:packages/client/connection-enterprise",
+    "@duiba/dsh-client-ui-enterprise": "github:Chammoon/web-enterprise#path:packages/client/ui-enterprise",
+    "@duiba/dsh-host-auth-local": "github:Chammoon/web-enterprise#path:packages/host/auth-local",
+    "@duiba/dsh-host-session-access-enterprise": "github:Chammoon/web-enterprise#path:packages/host/session-access-enterprise"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-invariants": "*"
+  },
+  "private": true
+}
