@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Session and Workspace access Service Definition. */
 
 import { Service, type Context } from '@deepseek-ai/cordis'

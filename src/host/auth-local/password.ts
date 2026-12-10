@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Password hashing over Node's scrypt: zero new dependencies, parameters
  * carried in the stored string so future strengthening remains backward

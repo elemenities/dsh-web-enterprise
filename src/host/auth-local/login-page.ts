@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Self-contained login document served before the Web application is available. */
 
 /**

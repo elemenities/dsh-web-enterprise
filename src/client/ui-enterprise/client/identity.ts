@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Browser identity controller owned by one Enterprise plugin instance. */
 
 import type { Principal } from '@duiba/dsh-api-enterprise-remotes/client'

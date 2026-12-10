@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Browser wire client. The plugin selects fixture or HTTP transport, provides
  * the shared API client, and lets the runtime object layer start the stream

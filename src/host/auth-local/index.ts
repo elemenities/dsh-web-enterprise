@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Local-accounts auth provider plugin: mounts the `ctx.auth` service over
  * the auth storage domain, and — once the webserver exists — the transport

@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * The session-access plugin: mounts the visibility service, wires the auth
  * provider's group-membership resolver into it, and registers the session

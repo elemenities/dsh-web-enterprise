@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Provider-neutral types of the Session and Workspace access capability. */
 
 /** One visible Workspace assignment. Scope identifiers are opaque to Consumers. */

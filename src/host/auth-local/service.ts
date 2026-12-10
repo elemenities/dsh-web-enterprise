@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * The local-accounts auth provider: owns the `auth` storage domain (users,
  * roles, groups, login sessions), resolves cookie tokens into principals,

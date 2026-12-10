@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Enterprise Personal Workspace and group-shared Session authorization. */
 
 import { mkdir } from 'node:fs/promises'

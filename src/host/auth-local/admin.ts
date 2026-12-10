@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * The typed administration failure. Wire views and failure codes live in
  * `./types.ts` (client-safe); this module carries the runtime error class.

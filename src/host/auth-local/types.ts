@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Client-safe wire types of the auth administration surfaces: the views the
  * Remote gateways return (never a password hash) and the stable failure

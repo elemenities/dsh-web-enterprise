@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Session-cookie helpers. One cookie name, HttpOnly + SameSite=Strict; no
  * `Secure` attribute because intranet deployments serve plain HTTP behind an

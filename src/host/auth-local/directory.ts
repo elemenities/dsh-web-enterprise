@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** `ctx.authDirectory` Provider backed by the local account domain. */
 
 import { Service, type Context } from '@deepseek-ai/cordis'

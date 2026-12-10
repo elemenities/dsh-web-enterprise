@@ -44,7 +44,9 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 
 ## 重新构建
 
-`lib/` 为预构建产物。修改 `src/` 后，需在仍保留 enterprise 包的 dsh monorepo 检出中构建（`tsc -b` + 各包的 `tsdown` 双面构建），再拷回：各包 `lib/index.js` → `lib/host/*.js`，`packages/core/{auth,session-access}/lib/index.js` → `lib/core/*.js`，三个 client bundle 拼接加合成入口 → `lib/client.js`（见其尾部注释）。
+`lib/` 是**源码真相**。`src/` 目录仅作文档参考（原 monorepo `Chammoon/web-enterprise` 已不可用，无法在本地构建）。修改 `lib/` 后直接提交即可，无需构建步骤。
+
+`lib/` is the **source of truth**. The `src/` directory is documentation only (the original monorepo is unavailable; local build is infeasible). Modify `lib/` directly and commit; no build step is required.
 
 ## English Summary
 

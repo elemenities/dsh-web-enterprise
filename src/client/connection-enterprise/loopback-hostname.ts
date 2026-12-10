@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Browser-safe, zero-dependency loopback classification shared by the `/api`
  * Host fence and the package's `ctx.connection` state. The predicate stays

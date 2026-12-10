@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Fail-closed Enterprise write-access projection into the standard composer block registry. */
 
 import type { ClientContext, SessionId } from '@deepseek-ai/dsh-client-runtime/client'

@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Enterprise sharing projections owned by the local Session-access Provider. */
 
 import type { GroupId } from '@duiba/dsh-auth'

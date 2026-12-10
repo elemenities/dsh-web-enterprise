@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * The auth HTTP surface: the self-serve `/api/auth/*` endpoints and the
  * `/login` page. The transport admission fence itself (unauthenticated `/api`

@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Public identity vocabulary of the auth capability: branded ids and the
  * `Principal` a request carries. Types only — no runtime code — so both the

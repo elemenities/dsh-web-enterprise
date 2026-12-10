@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Plugin configuration. Security invariants (scrypt cost, lock thresholds,
  * cookie attributes) are fixed in code; only deployment-varying lifetimes

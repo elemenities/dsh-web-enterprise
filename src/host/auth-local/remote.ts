@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Remote gateways over the local auth service: the `authAdmin` namespace
  * (users, roles, and every group — permission-gated per method) and the

@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Host-side WebSocket carrier for the two server-to-browser event streams. */
 
 import { randomUUID } from 'node:crypto'

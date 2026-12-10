@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * The Session library Remote surface: a member's own group-shared Sessions
  * and the group-scoped library rows. Group scope is fixed when a Session is

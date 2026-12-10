@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * Request-scoped principal propagation. The auth provider's transport
  * middleware resolves the session cookie into a Principal and runs the rest

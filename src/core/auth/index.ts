@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * The auth capability Service Definition: the `ctx.auth` contract a provider
  * implements (login/session/token resolution), request-scoped principal

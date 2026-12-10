@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Host HTTP bridge for browser-client RPC — enterprise admission-control carrier. */
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -150,9 +151,9 @@ const PRIVILEGED_METHODS = new Set([
  * inventory` is the stock no-argument Plugin roster: its rows are filtered by
  * each row's owning Session instead of being enriched.
  */
-const ENTERPRISE_INDEX_READS = new Set([
-  'workspace.list', 'session.list', 'session.search', 'dynamicCordisRunner/inventory',
-])
+const ENTERPRISE_INDEX_READS: Record<string, true> = {
+  'session.list': true, 'session.search': true, 'dynamicCordisRunner/inventory': true,
+}
 
 /** One decoded RPC wire body: `{ rpcId, result }` with the success branch's value object. */
 interface DecodedEnvelope {
@@ -261,22 +262,10 @@ async function projectIndexRead(
     const next = rows.filter(row => access.canRead(principal, row.agentId))
     return encodeEnvelope(envelope.rpcId, next as unknown as Record<string, unknown>, response)
   }
-  if (method === 'workspace.list') {
-    const value = envelope.value as { items: WorkspaceView[]; archivedSessionIds: string[] }
-    const visible = new Map(
-      access.filterWorkspaces(principal, value.items.map(row => row.workspaceId))
-        .map(view => [view.workspaceId, view]),
-    )
-    const next: Record<string, unknown> = {
-      items: value.items.flatMap((row) => {
-        const view = visible.get(row.workspaceId)
-        return view === undefined ? [] : [{ ...row, scopeId: view.scopeId, readOnly: view.readOnly }]
-      }),
-      archivedSessionIds: value.archivedSessionIds.filter(id => access.canRead(principal, id)),
-      scopes: access.workspaceScopes(principal),
-    }
-    return encodeEnvelope(envelope.rpcId, next, response)
-  }
+  // workspace.list does not exist in the committed runtime (dsh 0.2.2-rc.5):
+  // the workspace roster arrives via the `workspace/follow` stream, not a
+  // unary RPC. The projection branch was removed from lib/; kept here as a
+  // documentation note only.
   // session.list and session.search share the row shape the access filter
   // accepts: rows keyed by sessionId, enriched in caller order.
   const value = envelope.value as { items: (SessionSummary | SessionSearchItem)[] }
@@ -442,7 +431,7 @@ export function apply(ctx: Context, config?: ConnectionConfig): void {
           }
           return encodeEnvelope(envelope.rpcId, envelope.value, response)
         }
-        if (ENTERPRISE_INDEX_READS.has(method)) return projectIndexRead(access, principal, method, response)
+        if (ENTERPRISE_INDEX_READS[method] === true) return projectIndexRead(access, principal, method, response)
         return response
       })
     },

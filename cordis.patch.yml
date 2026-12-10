@@ -7,8 +7,8 @@
 # filtering) lives in the enterprise connection carrier; it fails closed when
 # the auth service is absent.
 
-# The stock /api carrier has no admission control; the enterprise carrier
-# below replaces it wholesale.
+# The stock /api carrier is replaced by the enterprise carrier below, which
+# provides its own connection service and /api route.
 - id: connection
   disabled: true
 
@@ -18,9 +18,9 @@
     # ledger hooks, and per-principal stream filtering.
     - id: connection-enterprise
       name: '@duiba/dsh-web-enterprise/host/connection-enterprise.js'
-      inject: [webRuntime]
+      inject: [webStartup]
       config:
-        trustedHosts: !!js ctx.webRuntime.trustedHosts
+        trustedHosts: !!js ctx.webStartup.trustedHosts
 
     # Local accounts: scrypt passwords, cookie sessions, the /login page, and
     # the self-serve auth routes. `bootstrapAdminPassword` is optional — when

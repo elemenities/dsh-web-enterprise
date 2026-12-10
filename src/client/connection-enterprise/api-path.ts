@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /**
  * The /api URL prefix — single source for both halves of the web transport.
  * The node half registers this prefix on the web server; both halves share the

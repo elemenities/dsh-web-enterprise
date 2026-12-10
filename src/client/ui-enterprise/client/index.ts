@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Enterprise browser plugin: administration surfaces and group-scoped Workspace creation. */
 
 import { createElement } from 'react'

@@ -1,3 +1,4 @@
+// DOCUMENTATION ONLY — lib/ is the source of truth. The original monorepo (Chammoon/web-enterprise) is unavailable; src/ cannot be built.
 /** Browser assembly of the Remote namespaces supplied by the Enterprise providers. */
 
 import type { Context } from '@deepseek-ai/cordis'
