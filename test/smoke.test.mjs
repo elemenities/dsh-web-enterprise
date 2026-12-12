@@ -116,9 +116,14 @@ test("connection handle satisfies the runtime contract", async () => {
 });
 
 test("icon names exist in the runtime DK seed", async () => {
-	const { readFileSync } = await import("node:fs");
-	const distPath = "/Users/kaslie/.nvm/versions/node/v24.12.0/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-Ciz7DZxv.js";
-	const dist = readFileSync(distPath, "utf8");
+	const { readFileSync, readdirSync } = await import("node:fs");
+	const { createRequire } = await import("node:module");
+	const { join, dirname } = await import("node:path");
+	const require_ = createRequire(import.meta.url);
+	const assets = join(dirname(require_.resolve("@deepseek-ai/dsh-web-frontend/package.json")), "dist", "assets");
+	const candidates = readdirSync(assets).filter((f) => /^index-.*\.js$/.test(f)).sort();
+	assert.ok(candidates.length > 0, `no index-*.js DK seed found in ${assets}`);
+	const dist = readFileSync(join(assets, candidates[0]), "utf8");
 	const icons = ["IconCheckOutlineRegular", "IconChecklistOutlineRegular", "IconCloseOutlineRegular",
 		"IconDataOutlineRegular", "IconEditOutlineRegular", "IconFolderCloseRegular",
 		"IconLinkOutlineRegular", "IconPlusOutlineRegular", "IconRefreshOutlineRegular",

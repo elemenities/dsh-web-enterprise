@@ -9,7 +9,7 @@ The enterprise plugin uses cookie-based session authentication:
 
 - **Password hashing**: scrypt (N=16384, r=8, p=1, keylen=64) with random 16-byte salt per password.
 - **Timing-safe comparison**: `crypto.timingSafeEqual` for password verification.
-- **Session cookie**: `dsh_session`, `HttpOnly`, `SameSite=Strict`, `Path=/`, 7-day expiry.
+- **Session cookie**: `dsh_session`, `HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age = min(sessionIdleSeconds, sessionAbsoluteSeconds)` = 604800s (7d) under defaults. Server-side session validity is idle-sliding 7d via `lastSeenAt` with a 30d absolute cap via `expiresAt` (config defaults: idle 604800, absolute 2592000; `cordis.patch.yml` sets the same values).
 - **Bootstrap admin**: seeded from `DSH_BOOTSTRAP_ADMIN_PASSWORD` environment variable on first boot.
 - **Lockout**: configurable failed-login lockout policy.
 
@@ -63,6 +63,24 @@ requires upstream runtime changes to the Typert gateway and mux server.
 - Restrict access via `trustedHosts` and the group/access policy model.
 - Deploy behind a reverse proxy that enforces network-level access control.
 
+### Fetch routes bypass principal resolution (known gap)
+
+**Known gap**: Registered fetch routes dispatch BEFORE principal resolution
+(`lib/host/connection-enterprise.js:383-389` before `:392-399`). Upstream
+`dsh-client-file-upload`'s `handleFileUploadHttp` performs no session auth, so
+`/api/session/uploadFileBinary` is gated only by the host trust fence, not by
+login. This means any request from a trusted host can upload files without a
+session cookie.
+
+**Impact**: A user on a trusted host (or an attacker who bypasses the trust
+fence) could upload files to a session without authenticating.
+
+**Why not fixed**: Outside the enumerated remediation scope; the fix requires
+upstream changes to `dsh-client-file-upload` to accept and validate a principal.
+
+**Mitigation**: Restrict `trustedHosts` to known hosts; deploy behind a reverse
+proxy that enforces authentication at the network level.
+
 ## Trust model
 
 - **Loopback**: requests from `127.0.0.0/8`, `::1`, and `localhost` are trusted
@@ -76,9 +94,8 @@ requires upstream runtime changes to the Typert gateway and mux server.
 ## Dependencies
 
 - `zod` (4.6.7): schema validation for RPC arguments and session cookies.
-- `ws` (8.23.1): WebSocket transport for the stream mux.
 
-Both are resolved via symlinks into the runtime `node_modules` tree.
+zod is resolved via a symlink into the runtime `node_modules` tree.
 
 ## References
 
