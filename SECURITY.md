@@ -23,16 +23,23 @@ enterprise carrier (`lib/host/connection-enterprise.js`):
 1. **Trust fence**: `isTrustedApiRequest` checks the `Host` header against
    loopback addresses and configured `trustedHosts`. Cross-site requests are
    rejected. Origin matching is enforced when an `Origin` header is present.
+   On dsh 0.3.0 the same fence runs at webserver admission
+   (`webserver/authorize`) before the request reaches any route.
 
 2. **Session resolution**: the `dsh_session` cookie is resolved to an enterprise
-   principal via `auth.resolveToken`. Unauthenticated requests receive 401.
+   principal via `auth.resolveToken` (async) or `auth.resolveTokenSync`
+   (admission listener; fails closed before seeding settles). Unauthenticated
+   requests receive 401.
 
 3. **RPC authorization**: `auth.authorizeRpc(method, payload)` consults registered
    access policies. Rejections return 403 with the policy's error code.
 
-4. **Principal-scoped dispatch**: the gateway is invoked with an enterprise Peer
-   carrying `{kind: "owner", ...principal}`. The `remoteAccess` gate is skipped
-   for owner peers (by design — the carrier is the authz layer).
+4. **Principal-scoped dispatch**: the gateway is invoked with the principal's
+   cached enterprise Peer carrying `{kind: "owner", ...principal}` — the same
+   Peer object the admission listener handed to streams, which the gateway's
+   `$events/result` dispatch requires to match the subscribed stream. The
+   `remoteAccess` gate is skipped for owner peers (by design — the carrier is
+   the authz layer).
 
 ### Index-read projection
 
@@ -41,21 +48,97 @@ are filtered by `sessionAccess.filterRows` / `sessionAccess.canRead` before bein
 returned to the caller. This ensures each user sees only sessions and agents they
 are authorized to read.
 
-### Stream RPC (known gap)
+### Webserver admission (rc.1)
 
-**Known gap**: Stream RPC (`session/follow`, `workspace/follow`, and other
-`RemoteStreamMuxServer`-served endpoints) bypasses carrier authorization. These
-streams are served via WebSocket mux upgrade (`/api/remote.mux`), which creates a
-shared owner peer. The `remoteAccess` gate is skipped for owner peers, and no
-per-user filtering of stream frames is applied.
+On the dsh 0.3.0 line, `WebServer` admits every matched route through a
+synchronous `webserver/authorize` bail event before any handler runs; routes
+default to `auth: 'required'` and a required route with no admitted Peer is
+denied 503 (`packages/host/webserver/src/index.ts` in the dsh tree). The
+enterprise carrier registers the deployment's admission listener
+(`createEnterpriseAuthorizer` in `lib/host/connection-enterprise.js`):
+untrusted source 403, unresolved session 401 (fail-closed, including the
+pre-seed window), and a successful session admits a cached per-principal Peer
+(`EnterpriseConnectionService.peerForPrincipal`). Session revocation (logout,
+disable, delete, admin revoke) evicts and disposes that Peer through the
+`auth.onSessionsRevoked` seam, so a revoked identity cannot keep a live
+identity. The `/api` route handler keeps its own trust-fence check as defense
+in depth.
 
-**Impact**: An authenticated user who knows a session ID could observe its events
-via the stream, even if they lack read access to that session.
+The credential-establishment routes opt out at the route level: `/login` and
+the `/api/auth` prefix register `auth: 'anonymous'` (`mountAuthHttp` in
+`lib/host/auth-local.js`), because rc.1's default `required` policy would
+otherwise 401 the login page and login endpoint before credentials are ever
+checked. The admission listener still applies the trust fence to them
+(untrusted source 403), and `handleAuthApi` keeps its own loopback-only fence
+for the auth endpoints. `logout` and `session` under `/api/auth` are safe
+unauthenticated by design (idempotent logout; session reports unauthenticated).
 
-**Why not fixed**: The waterfall mechanism (`approval/request`,
-`user-questions/request`) requires owner peers with `interactions: "answer"`.
-Per-user peers would break approval and question delivery. Fixing stream authz
-requires upstream runtime changes to the Typert gateway and mux server.
+Cached-Peer lifecycle: revocation (logout, disable, delete, admin revoke,
+idle- and absolute-expiry sweep) bumps the user's cache generation, disposes
+the Peer (and thus closes its mux streams), and tombstones the generation so
+an in-flight request that resolved before the revocation cannot remint a live
+Peer; a fresh login starts a new generation. The sweeper deletes both
+idle- and absolute-expired session rows, so no stream outlives its session
+beyond one sweep interval. The idle clock reads an in-memory last-activity
+stamp refreshed on every admission and deleted with the session row on
+logout, admin revoke, and sweep, so the persistence write-throttle (one
+hour) can never idle-expire an actively used session regardless of the
+configured idle timeout, and revoked sessions leave no residue. The stamp
+is process-local: after a restart the idle check falls back to the
+persisted `lastSeenAt`, which can expire an active session early —
+fail-closed, never fail-open. On rc.1 the webserver hands the admitted Peer to
+the route handler; the carrier threads it through the request (a WeakMap side
+table) and dispatch reuses that exact Peer — one request never mints a second
+identity, and an admitted Peer aborted by revocation is refused 401.
+
+Remote event results (`$events/result`, approval/question replies) dispatch
+through the gateway's registered RPC interceptor with the admitted Peer, not
+the public `invoke()` path: the interceptor is the only branch that checks
+the result's Peer against the subscribed stream's Peer, so replies can
+complete the forwarded-event waterfall. The carrier forwards the inner
+business payload (`{args: {...}}`) the gateway's strict parser expects, not
+the client-request envelope, and verifies the wire method matches the
+endpoint. Peer equality proves stream ownership, not enterprise session
+access: rc.1 delivers every pending waterfall to every answering owner
+stream, and the public pending-event metadata carries no eventId, so the
+target of a specific answer cannot be resolved. Settlement is therefore
+fail-closed: while any forwarded event is unsettled the carrier refuses
+unless the enterprise event-answer policies are registered and every one
+abstains for the principal, checked against every candidate target with a
+single policy snapshot (a provider unloading mid-decision refuses rather
+than admitting on a stale set). Answers are consequential writes: only the
+sole writer of the target Session may settle them (canWrite, not canRead),
+so group readers and auditing administrators cannot answer another user's
+approval or question. An unloaded or missing provider is a refusal, never
+an admission. Known availability tradeoff: with any unrelated pending
+event, every user's settlement is refused until the table drains — the
+conservative choice given the missing eventId correlation.
+rc.1 exposes no `/api/respond` route, so the session-access RPC policy
+leaves that nonexistent endpoint ungated rather than inventing a target it
+cannot resolve from the targetless client-response envelope.
+
+### Business-argument normalization (fixed)
+
+Authorization, session-ledger recording, and gateway dispatch all read the
+SAME business-args object: the carrier extracts `payload.args` once
+(`businessArgsOf`) and passes that object to every consumer. A breadth-first
+envelope scan would let a conflicting outer field (e.g. a top-level
+`sessionId` beside `payload.args.sessionId`) authorize one session while the
+gateway dispatched another, and would leave created/forked sessions without
+ownership records. Regression tests cover the rc.1 wire format, the direct
+business-object fallback, and a conflicting outer field.
+
+### Stream RPC (reduced gap on rc.1)
+
+On dsh 0.3.0-rc.1 the `/api/remote.mux` upgrade route is registered
+`auth: 'required'` and the gateway hands the mux server the admitted Peer
+(`packages/api/gateway/src/index.ts` upgrade registration), so streams are
+now behind session admission: an unauthenticated request cannot open a mux
+stream. The remaining gap is per-session visibility: streams still speak with
+an owner-kind Peer (required by the `approval/request` and
+`user-questions/request` waterfalls, which need `interactions: "answer"`),
+and no per-frame filtering by `sessionAccess` is applied, so an authenticated
+user who knows a session ID could still observe its events.
 
 **Mitigation**:
 - Unary paths (including `session/list`, `session/search`) are filtered by
@@ -63,23 +146,23 @@ requires upstream runtime changes to the Typert gateway and mux server.
 - Restrict access via `trustedHosts` and the group/access policy model.
 - Deploy behind a reverse proxy that enforces network-level access control.
 
-### Fetch routes bypass principal resolution (known gap)
+### Fetch routes (fixed: authenticated, write-authorized, single-target)
 
-**Known gap**: Registered fetch routes dispatch BEFORE principal resolution
-(`lib/host/connection-enterprise.js:383-389` before `:392-399`). Upstream
-`dsh-client-file-upload`'s `handleFileUploadHttp` performs no session auth, so
-`/api/session/uploadFileBinary` is gated only by the host trust fence, not by
-login. This means any request from a trusted host can upload files without a
-session cookie.
-
-**Impact**: A user on a trusted host (or an attacker who bypasses the trust
-fence) could upload files to a session without authenticating.
-
-**Why not fixed**: Outside the enumerated remediation scope; the fix requires
-upstream changes to `dsh-client-file-upload` to accept and validate a principal.
-
-**Mitigation**: Restrict `trustedHosts` to known hosts; deploy behind a reverse
-proxy that enforces authentication at the network level.
+Registered fetch routes (e.g. `dsh-client-file-upload`'s
+`/api/session/uploadFileBinary`) dispatch AFTER principal resolution inside
+the principal scope (`authorizeFetchRoute` in
+`lib/host/connection-enterprise.js`): a request without a valid session
+receives 401 before any route handler runs, and a route naming a target
+`sessionId` in its query string must pass `sessionAccess.canWrite` for the
+caller or receives 403 — closing the staged-upload bypass where any
+authenticated user could write to a session they cannot write. Duplicate
+`sessionId` parameters are rejected 403 before dispatch: handlers parse the
+query with `Object.fromEntries` (last value wins, e.g. the session-log
+export route), so authorizing the first value would split-brick the target.
+A route with no resolvable target dispatches unchanged (its handler
+validates on its own terms); when no `sessionAccess` service exists the
+route dispatches after authentication only. On rc.1 the webserver admission
+layer enforces the session fence one level up as well.
 
 ## Trust model
 
@@ -93,9 +176,13 @@ proxy that enforces authentication at the network level.
 
 ## Dependencies
 
-- `zod` (4.6.7): schema validation for RPC arguments and session cookies.
+- `zod` (^4.6.6): schema validation for RPC arguments and session cookies; the
+  range tracks the dsh 0.3.0 line, which pins `zod@4.6.6`.
 
-zod is resolved via a symlink into the runtime `node_modules` tree.
+`zod` is the plugin's only declared runtime dependency. It resolves through
+the installed tree: dsh symlinks this package under its profile `node_modules`,
+and rc.1's own `@deepseek-ai/*` packages pin `zod@4.6.6`, so the plugin and
+the runtime share one zod major line.
 
 ## References
 

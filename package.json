@@ -24,7 +24,7 @@
     "url": "git+https://github.com/Chammoon/web-enterprise.git"
   },
   "dependencies": {
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
@@ -55,7 +55,7 @@
     "@deepseek-ai/schemastery": "*"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.3.0"
+    "dsh": ">=0.2.2-rc.5 <0.4.0"
   },
   "dsh": {
     "bundle": {
