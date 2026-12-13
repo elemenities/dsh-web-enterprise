@@ -5,6 +5,7 @@ import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { chromium } from 'playwright'
 import { checkNoticeResult, noticeArgs, noticeNamespace } from './rc1-fetch.mjs'
+import { cardSample, pluginMethods } from './rc1-plugin-cases.mjs'
 
 const button = (root, name) => root.getByRole('button', { name, exact: true })
 const dialog = (page, name) => page.getByRole('dialog', { name, exact: true })
@@ -14,6 +15,21 @@ const editPath = /^(编辑路径|Edit path)$/
 const access = 'sessionAccessRemote/'
 const editableComposer = page => page.locator('[data-composer-input]:visible[contenteditable="true"]:not([aria-disabled="true"])')
 const groupSession = state => state.sessions.find(session => session.id === state.groupSessionId)
+const pluginPrefixes = Object.keys(pluginMethods).map(namespace => `/api/${namespace}/`)
+const referenceCandidates = '/api/sessionReferenceResolver/candidates'
+const plugins = /^(插件|Plugins)$/
+const globalPanels = page => page.getByRole('navigation', { name: /^(全局面板|Global panels)$/ })
+
+async function checkBootModules(page) {
+  const modules = await page.evaluate(() => window.__DSH_BOOT__.entries.map(row => row.id))
+  assert.ok(modules.includes('@duiba/dsh-web-enterprise'))
+  for (const name of ['sidebar', 'chat', 'entry-customization']) {
+    assert.ok(modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `missing ${name}`)
+  }
+  for (const name of ['open-in-app', 'plugin-manager', 'action-cards', 'creation-recommendations', 'plugin-recommendations']) {
+    assert.ok(!modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `unexpected ${name}`)
+  }
+}
 
 // Observe the application's unary calls, including void results. Never record the envelopes.
 async function observe(page, method, action) {
@@ -165,6 +181,10 @@ async function sharedSession(page, panel, state, writable) {
     return [img.naturalWidth, img.naturalHeight]
   })
   assert.deepEqual(dimensions, [ref.width, ref.height])
+  await page.getByText(cardSample.prose, { exact: true }).waitFor()
+  await page.getByText(cardSample.code, { exact: true }).waitFor()
+  assert.equal(await page.locator('[data-action-card]').count(), 0)
+  assert.equal(await page.getByText(cardSample.hidden).count(), 0)
 
   // A library row's static 只读 badge is not proof of the composer's actual state.
   const input = page.locator('[data-composer-input]:visible')
@@ -176,6 +196,15 @@ async function sharedSession(page, panel, state, writable) {
     await input.filter({ hasText: draft }).waitFor()
     await input.press('Control+a')
     await input.press('Backspace')
+    // Observe the trigger only, never the reference results.
+    await Promise.all([
+      page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === referenceCandidates),
+      page.keyboard.insertText('@'),
+    ])
+    await page.keyboard.press('Escape')
+    await input.press('Control+a')
+    await input.press('Backspace')
+    await input.filter({ hasText: '@' }).waitFor({ state: 'hidden' })
   } else {
     const reason = '此会话为只读，只有创建者可以继续发送消息'
     await input.and(page.locator(`[aria-disabled="true"][contenteditable="false"][data-placeholder="${reason}"]`)).waitFor()
@@ -203,6 +232,7 @@ export async function browser(api, state) {
     const context = await client.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' })
     const page = await context.newPage()
     const audit = { notices: 0, batches: [], visibleRefusals: 0, signingOut: false }
+    let referencesRequested = false
     try {
       await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
       page.setDefaultTimeout(6000)
@@ -212,6 +242,10 @@ export async function browser(api, state) {
         if (request.url() === `${origin}/api/auth/logout` && request.method() === 'POST') audit.signingOut = true
         if (request.url() === `${origin}/api/auth/login` && request.method() === 'POST') audit.signingOut = false
         const { pathname } = new URL(request.url())
+        if (pathname === referenceCandidates) referencesRequested = true
+        if (pathname === '/api/plugin-manager/detail-file' || pluginPrefixes.some(prefix => pathname.startsWith(prefix))) {
+          clientFailure ??= 'unexpected plugin management request'
+        }
         if (!/^\/api\/(settings|credentials|models)\//.test(pathname)) return
         if (request.method() !== 'POST') {
           clientFailure ??= 'unexpected configuration request'
@@ -254,7 +288,9 @@ export async function browser(api, state) {
       })
       await run(page, audit)
     } catch (error) {
-      if (page.url() === `${origin}/` && !await page.locator('input[type=password]:visible').count()) await evidence(page, 'failure')
+      if (!referencesRequested && page.url() === `${origin}/` && !await page.locator('input[type=password]:visible').count()) {
+        await evidence(page, 'failure')
+      }
       throw error
     } finally {
       await context.close()
@@ -286,6 +322,9 @@ export async function browser(api, state) {
         const rows = page.locator('[data-row-key^="workspace:"]:not([data-row-key="workspace:"])')
         const keys = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.rowKey))
         assert.deepEqual(keys.sort(), Array.from(visible, id => `workspace:${id}`).sort())
+        const panels = globalPanels(page)
+        await panels.waitFor()
+        assert.equal(await button(panels, plugins).count(), 0)
         checkNavigation()
       }
       page.on('websocket', socket => {
@@ -322,9 +361,8 @@ export async function browser(api, state) {
         await badge.getByText(account.username, { exact: true }).waitFor()
         await page.getByText('Failed to load plugins', { exact: true }).waitFor({ state: 'hidden' })
         check(`${role}: verify authenticated boot modules`)
-        const modules = await page.evaluate(() => window.__DSH_BOOT__.entries.map(row => row.id))
-        assert.ok(modules.includes('@duiba/dsh-web-enterprise'))
-        assert.ok(!modules.includes('@deepseek-ai/dsh-client-ui-open-in-app'))
+        await page.locator('[data-composer-input]:visible').waitFor()
+        await checkBootModules(page)
         if (!ids.length) {
           await add(page).waitFor({ state: 'detached' })
           assert.equal(await add(page).count(), 0)
@@ -336,6 +374,18 @@ export async function browser(api, state) {
       await page.goto(`${origin}/login`)
       await loginFields(page, account)
       await boot(() => page.locator('#submit').click(), noGroups ? [] : [state.groupId])
+
+      if (admin) {
+        check('admin: More retains creation but not plugin management')
+        await button(globalPanels(page), /^(更多|More)$/).click()
+        const menu = page.getByRole('menu')
+        await menu.getByRole('menuitem', { name: /^(创建你的插件|Create your plugin)$/ }).waitFor()
+        assert.equal(await menu.getByRole('menuitem', { name: plugins }).count(), 0)
+        assert.equal(await menu.getByRole('menuitem', { name: /^(浏览更多插件|Browse other plugins)$/ }).count(), 0)
+        await evidence(page, 'plugins')
+        await page.keyboard.press('Escape')
+        await menu.waitFor({ state: 'hidden' })
+      }
 
       if (role === 'owner') {
         check('owner: recover a lost single-group reservation response')
@@ -446,6 +496,8 @@ export async function browser(api, state) {
           assert.equal(await page.locator(`[data-row-key="session:${state.groupSessionId}"]`).count(), 0)
           const group = groupSession(state)
           assert.equal(await page.getByText(group.text).count(), 0)
+          assert.equal(await page.getByText(cardSample.prose).count(), 0)
+          assert.equal(await page.getByText(cardSample.code).count(), 0)
           assert.equal(await page.getByAltText(group.image.ref.name, { exact: true }).count(), 0)
           await evidence(page, 'revoked-reader')
 
@@ -501,6 +553,7 @@ export async function browser(api, state) {
       await preview.waitFor({ state: 'hidden' })
       await page.locator('#root:not([inert])').waitFor({ state: 'attached' })
       await editableComposer(page).waitFor()
+      await checkBootModules(page)
       assert.equal(await page.locator('[data-message-bubble]').count(), 0)
       check('new member: read-only Models and Enterprise')
       const panel = await openSettings(page)

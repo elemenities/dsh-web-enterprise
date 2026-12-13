@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { pluginMethods } from './rc1-plugin-cases.mjs';
 
 const binary = '/api/session/uploadFileBinary';
 const encoded = 'fileUploads/upload';
@@ -220,6 +221,33 @@ export async function rejectSettingsAtAdmission(api, user, admission) {
   }
 }
 
+const pluginEndpoints = Object.entries(pluginMethods).flatMap(([namespace, names]) =>
+  names.map(name => `${namespace}/${name}`));
+const pluginProbes = ['pluginManager/listBundles', 'pluginInventory/list', 'actionCards/act', 'pluginRecommendations/describe'];
+
+export async function rejectPluginAccess(api, user, { admission, full = false } = {}) {
+  const headers = admission?.origin ? { origin: admission.origin } : undefined;
+  for (const method of full ? pluginEndpoints : pluginProbes) {
+    const args = method === 'pluginManager/listBundles' ? { options: {} } : {};
+    if (admission) {
+      const response = await api.request(`/api/${method}`, user, {
+        type: 'client-request', rpcId: randomUUID(), method, payload: { args },
+      }, headers);
+      await refused(response, 'POST', admission);
+    } else {
+      const response = await api.call(user, method, args);
+      checkResponse(response, 403);
+      checkDenial(response.body, 'forbidden');
+    }
+  }
+  if (full) {
+    const response = await api.request('/api/pluginManager/listBundles?method=session/list', user, {
+      type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { options: {} } },
+    }, headers);
+    await refused(response, 'POST', admission);
+  }
+}
+
 const general = 'ui-settings-general';
 const version = '2026-09-28.1';
 
@@ -317,12 +345,16 @@ async function catalog(api, user) {
 }
 
 async function deploymentFiles() {
-  const files = ['cordis.patch.yml', 'profiles/web/cordis.patch.yml', '.credentials.yaml'];
+  const required = ['profiles/web/package.json', 'profiles/web/pnpm-lock.yaml'];
+  const files = [
+    ...required, 'cordis.patch.yml', 'profiles/web/cordis.patch.yml', '.credentials.yaml',
+    'profiles/web/pnpm-workspace.yaml', 'profiles/web/compatibility.json',
+  ];
   return Promise.all(files.map(async path => {
     try {
       return sha256(await readFile(join(process.env.DSH_HOME, path)));
     } catch (error) {
-      if (error.code === 'ENOENT') return null;
+      if (error.code === 'ENOENT' && !required.includes(path)) return null;
       throw error;
     }
   }));
@@ -353,8 +385,13 @@ export async function checkWebSettings(api, users, settings) {
   const { owner, reader } = users;
   const files = await deploymentFiles();
   const initialDefault = await catalog(api, owner);
-  for (const user of Object.values(users)) {
+  async function describeAndProbe(user) {
     const description = await describe(api, user, settings);
+    await rejectPluginAccess(api, user, { full: true });
+    return description;
+  }
+  for (const user of Object.values(users)) {
+    const description = await describeAndProbe(user);
     const notice = noticeNamespace(description, false);
     await credentials(api, user, [settings.present, settings.absent], settings);
     if (user !== owner) assert.ok(isDeepStrictEqual(await catalog(api, user), initialDefault), 'different deployment default');
@@ -369,26 +406,28 @@ export async function checkWebSettings(api, users, settings) {
     });
   }
 
-  const before = await describe(api, owner, settings);
+  const before = await describeAndProbe(owner);
   const notice = noticeNamespace(before, false);
   const actual = notice.revision;
   const expected = actual + 1;
   await configuration(api, owner, 'settings/mutate', noticeArgs(expected), {
     error: { code: 'settings/conflict', message: 'Settings changed. Please try again.', details: { ns: general, expected, actual } },
   });
-  const after = await describe(api, owner, settings);
+  const after = await describeAndProbe(owner);
   assert.ok(isDeepStrictEqual(comparableDescription(after), comparableDescription(before)), 'conflict changed settings');
   const accepted = await configuration(api, owner, 'settings/mutate', noticeArgs(actual));
   checkNoticeResult(accepted, notice);
-  const reread = noticeNamespace(await describe(api, owner, settings), true);
+  const reread = noticeNamespace(await describeAndProbe(owner), true);
   assert.ok(isDeepStrictEqual(comparableRow(reread), comparableRow(accepted)), 'notice lost on reread');
-  const other = noticeNamespace(await describe(api, reader, settings), false);
+  const other = noticeNamespace(await describeAndProbe(reader), false);
   assert.ok(isDeepStrictEqual(comparableRow(other), comparableRow(notice)), 'notice crossed accounts');
 
   assert.ok(isDeepStrictEqual(await catalog(api, owner), initialDefault), 'deployment model changed');
   assert.ok(isDeepStrictEqual(await deploymentFiles(), files), 'deployment files changed');
   assert.equal((await stat(join(api.root, 'm9-read-seen'))).mode & 0o777, 0o600);
   await assert.rejects(stat(join(api.root, 'm9-write-seen')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(api.root, 'm10-policy-seen')), { code: 'ENOENT' });
+  api.diag('Plugin management: live methods refused before policy for all four accounts');
   api.diag('Read-only web settings: live controllers, four roles, credential limits, local notice and unchanged deployment passed');
 }
 
@@ -436,7 +475,10 @@ async function rejectSubstitutions(api, user, sessionId, foreign) {
 export async function blockedRoutes(api, writers, foreign) {
   const inventory = new Map(JSON.parse(await readFile(join(api.root, 'fetch-routes.json'), 'utf8')));
   const reviewed = new Map([[binary, ['POST']], [markdown, methods], [archive, methods]]);
-  for (const [path, verbs] of [...reviewed, ['/api/file', methods], ['/api/acceptance-unreviewed', ['GET', 'POST']]]) {
+  for (const [path, verbs] of [
+    ...reviewed, ['/api/file', methods], ['/api/plugin-manager/detail-file', ['GET']],
+    ['/api/acceptance-unreviewed', ['GET', 'POST']],
+  ]) {
     assert.deepEqual(new Set(inventory.get(path)), new Set(verbs), `actual registration for ${path}`);
   }
   const sample = join(api.root, 'preview.txt');

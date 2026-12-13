@@ -104,6 +104,22 @@ Peer's view, never the host configuration. Other accounts do not inherit it,
 even if the host has already acknowledged the notice. Peer eviction or server
 restart clears it. Do not use this transient preference as a consent record.
 
+### Profile plugin management
+
+Both carriers refuse every method under `pluginManager/`, `pluginInventory/`,
+`pluginRegistryProbe/`, `actionCards/` and `pluginRecommendations/`. The
+URL path controls the decision, including for reads, unknown methods and
+requests by admins on loopback. After admission the response is a private,
+non-cacheable 403. Recommendation actions are included because their Host
+handlers can install or enable bundles and change profile files without
+another web request. The mux does not forward plugin management events.
+
+The browser hides historical `action-card` blocks, not their underlying
+data. Users who can read a session can still read the original history.
+This restriction does not cover trusted Host code or the `plugin_manager`
+agent tool. With `danger-full-access` or a writer's per-call approval, that
+tool can make persistent changes affecting every session in the profile.
+
 ### Index-read projection
 
 Responses for `session/list`, `session/search`, and `dynamicCordisRunner/inventory`

@@ -13,7 +13,7 @@ import { stripVTControlCharacters } from 'node:util';
 import WebSocket from 'ws';
 import { sessions, persisted } from './rc1-sessions.mjs';
 import { triggers } from './rc1-events.mjs';
-import { rejectHostCapabilities, rejectOperations, rejectSettingsAtAdmission } from './rc1-fetch.mjs';
+import { rejectHostCapabilities, rejectOperations, rejectPluginAccess, rejectSettingsAtAdmission } from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
 
 const { ROOT: root, PLUGIN: plugin, CLI: cli, DSH_HOME: home } = process.env;
@@ -184,6 +184,7 @@ async function rejectAtAdmission(api, user, admission) {
 	await rejectOperations(api, user, sessionId, admission);
 	await rejectHostCapabilities(api, user, sessionId, api.root, admission);
 	await rejectSettingsAtAdmission(api, user, admission);
+	await rejectPluginAccess(api, user, { admission });
 }
 
 async function admission(api) {
@@ -267,6 +268,7 @@ test('packed rc.1 web profile', async t => {
 	let state;
 	await boot(diag, async api => { state = await sessions(api, markers, settings); }, [
 		{ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
+		{ id: 'ui-plugin-manager', disabled: false, config: { registryProbeEnabled: false } },
 		{ insert: [
 			{ id: 'm3-search', name: new URL('./rc1-search.mjs', import.meta.url).href, config: markers },
 			{ id: 'm9-settings', name: new URL('./rc1-settings-fixture.mjs', import.meta.url).href,

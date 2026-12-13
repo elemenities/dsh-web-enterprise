@@ -18,6 +18,15 @@
   disabled: true
 - id: ui-open-in-app
   disabled: true
+# Leave Host management services in place, but withdraw the web controls.
+- id: ui-plugin-manager
+  disabled: true
+- id: client-ui-action-cards
+  disabled: true
+- id: client-ui-creation-recommendations
+  disabled: true
+- id: client-ui-plugin-recommendations
+  disabled: true
 
 - insert:
     # enterprise: /api carrier with the authentication fence, pre-dispatch RPC

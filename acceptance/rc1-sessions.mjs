@@ -7,8 +7,9 @@ import { connect, guard, protocol } from './rc1-streams.mjs';
 import { events } from './rc1-events.mjs';
 import {
   blockedRoutes, checkColdSettings, checkWebSettings, readExports, rejectExports, rejectHostCapabilities,
-  rejectOperations, writerOperations,
+  rejectOperations, rejectPluginAccess, writerOperations,
 } from './rc1-fetch.mjs';
+import { cardSample } from './rc1-plugin-cases.mjs';
 
 const roles = ['owner', 'reader', 'outsider', 'admin'];
 const imageMethod = 'session/attachment';
@@ -111,19 +112,19 @@ async function rename(api, user, id, title) {
   return value.seq;
 }
 
-async function namedCreation(api, users, personalIds, group, groupWorkspaceId) {
-  const { owner, reader } = users;
-  const retry = await create(api, owner, groupWorkspaceId, group.id);
-  assert.equal(retry.sessionId, group.id, 'owner retry did not reuse the blank session');
-  assert.ok(retry.agentPreset && retry.agentPreset !== 'minimal', 'probe must request a different preset');
-  const request = { sessionId: group.id, workspaceId: groupWorkspaceId, agentPreset: 'minimal' };
-  await denied(api, reader, 'session/create', { request });
-  await denied(api, owner, 'session/create', { request: { ...request, workspaceId: personalIds.owner } });
+async function rejectNamedReuse(api, users, state, session, otherMember) {
+  const request = { sessionId: session.id, workspaceId: state.groupWorkspaceId, agentPreset: 'minimal' };
+  await denied(api, otherMember, 'session/create', { request });
+  await denied(api, users[session.role], 'session/create', {
+    request: { ...request, workspaceId: state.personalIds[session.role] },
+  });
+}
 
+async function namedCreation(api, users, personalIds) {
   // A native failure must leave neither a claim nor a lock. Two other accounts then
   // contend for that same fresh ID in different, individually writable workspaces.
   const id = randomUUID();
-  await gatewayError(api, reader, 'session/create', {
+  await gatewayError(api, users.reader, 'session/create', {
     workspaceId: personalIds.reader, sessionId: id, cwd: api.root,
   }, 'gateway/bad-request');
   const contenders = ['owner', 'outsider'];
@@ -237,6 +238,12 @@ async function checkReads(api, user, role, session, visible) {
       case 'session/projections': assert.equal(result.kind, 'sequenced'); break;
       default: {
         assert.ok(hasMessage(result.records, session), `${method}: real marker message and image`);
+        if (session.image && session.scopeId !== 'personal') {
+          assert.ok(result.records.some(({ event }) => event.type === 'assistant/message'
+            && event.data.message.content.some(part => part.type === 'text'
+              && Object.values(cardSample).every(marker => part.text.includes(marker)))),
+          `${method}: missing archived answer, code or action card`);
+        }
         const lastTitle = result.records.findLast(({ event }) => event.type === 'session/title');
         assert.ok(lastTitle?.event.data.title === session.title, `${method}: title changed`);
         assert.ok(!result.records.some(({ event }) => event.type === 'agent-preset/selected'), 'preset changed on denial');
@@ -465,7 +472,8 @@ async function liveCreates(api, users, state, views, personal, group, reader, ad
     await updatedWorkspace(views[role], state, workspaceId, committed, () => true);
   }
   await createNamed(group);
-  const claim = await namedCreation(api, users, state.personalIds, group, workspaceId);
+  await rejectNamedReuse(api, users, state, group, users.reader);
+  const claim = await namedCreation(api, users, state.personalIds);
   state.sessions.push(claim);
   await discover(claim);
   await createNamed(reader);
@@ -474,6 +482,13 @@ async function liveCreates(api, users, state, views, personal, group, reader, ad
   const other = { id: sessionId, role: 'reader', scopeId: state.groupId, title: title('Member') };
   state.sessions.push(other);
   await discover(other);
+  // The archived answer started a turn in group. Only the member's session is still blank.
+  const retry = await create(api, users.reader, workspaceId, other.id);
+  assert.equal(retry.sessionId, other.id, 'owner retry did not reuse the blank session');
+  assert.ok(retry.agentPreset && retry.agentPreset !== 'minimal', 'probe must request a different preset');
+  await rejectNamedReuse(api, users, state, other, users.owner);
+  const history = await api.rpc(users.reader, 'session/events', { request: { address: address(other.id) } });
+  assert.ok(!history.records.some(({ event }) => event.type === 'agent-preset/selected'), 'blank preset changed on denial');
   await createNamed(admin);
   // This is always the outsider's own positive sentinel, regardless of who
   // won the named-create race. No sleep can prove exclusion on a live source.
@@ -622,6 +637,7 @@ export async function persisted(api, state, priorRef) {
   const users = await signIn(api);
   for (const role of roles) await checkVisibility(api, users[role], role, state, 'cold');
   await checkColdSettings(api, users.owner, priorRef);
+  await rejectPluginAccess(api, users.owner);
   await rejectImageSubstitutions(api, users, state);
   // The browser should see one named live row alongside the other cold library row.
   await rename(api, users.owner, state.groupSessionId, state.groupTitle);

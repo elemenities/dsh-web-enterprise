@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
-import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { scopeTarget } from '@deepseek-ai/dsh-scope';
+import { cardSample } from './rc1-plugin-cases.mjs';
 
 // Metadata-free RGB rows. Each starts with PNG filter 0.
 function png(width, height, rgb) {
@@ -91,6 +92,22 @@ export function apply(ctx, { personal, group, reader, outsider, triggers }) {
     agent.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text }, { type: 'image', attachment }], source: { kind: 'user' },
     }), { surfaceOp: 'append' });
+    if (agent.id === group.id) {
+      const card = JSON.stringify({
+        action: 'enable_official_plugin', title: cardSample.hidden, brief: 'Archived fixture', details: { name: 'm10-inert' },
+      });
+      const answer = [
+        cardSample.prose, '', '```text', cardSample.code, '```', '', '```action-card', card, '```',
+      ].join('\n');
+      const message = createAssistantMessage({
+        source: { provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: answer }],
+      });
+      agent.session.append('turn/start', { turn: 1 });
+      agent.session.append('step/start', { turn: 1, step: 1 });
+      agent.session.append('assistant/message', { turn: 1, step: 1, stream: [], message }, { surfaceOp: 'append' });
+      agent.session.append('step/end', { turn: 1, step: 1 });
+      agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+    }
   });
   ctx.on('agent/disposed', ({ agent }) => {
     const current = agents.get(agent.id);

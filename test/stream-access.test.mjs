@@ -136,6 +136,34 @@ test('unauthorized source never opens; two active streams share the admitted Pee
 	assert.ok(!JSON.stringify(ws.frames).includes('shared'));
 });
 
+test('plugin RPCs cannot open streams and manager events stay private without stopping $events', async t => {
+	const { ws, opened } = await fixture(t);
+	ws.open('manager', 'pluginManager/listBundles');
+	ws.open('card', 'actionCards/act');
+	ws.open('events', '$events');
+	await tick();
+	assert.deepEqual(opened.map(o => o.endpoint), ['$events']);
+	const error = { code: 'remote-access/denied', message: 'Stream access denied.',
+		details: { action: 'stream/open', reason: 'no-allow' } };
+	for (const streamId of ['manager', 'card']) {
+		assert.deepEqual(ws.frames.find(f => f.streamId === streamId), { type: 'error', streamId, error });
+	}
+
+	const { stream } = opened[0];
+	await stream.push(ready('m10'));
+	for (const event of ['plugin-manager/changed', 'plugin-manager/install-log', 'plugin-manager/install-state', 'plugin-manager/update-state']) {
+		await stream.push({ type: 'emit', event, args: [{ marker: event }] });
+	}
+	const change = { type: 'emit', event: 'commands/change', args: [] };
+	await stream.push(change);
+	assert.equal(ws.frames.length, 4);
+	assert.deepEqual(ws.frames.filter(f => f.streamId === 'events'), [
+		{ type: 'item', streamId: 'events', value: ready('m10') },
+		{ type: 'item', streamId: 'events', value: change },
+	]);
+	assert.equal(ws.readyState, 1);
+});
+
 test('late open returns its iterator without touching a reused stream ID', async t => {
 	const { ws, opened, state } = await fixture(t);
 	const pending = state.opening = Promise.withResolvers();

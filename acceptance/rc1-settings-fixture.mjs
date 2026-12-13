@@ -6,13 +6,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { symbols } from '@deepseek-ai/cordis';
 import { remoteMethods } from '@deepseek-ai/dsh-typert-protocol';
 import z from '@deepseek-ai/schemastery';
+import { pluginMethods } from './rc1-plugin-cases.mjs';
+
+const pluginPrefixes = Object.keys(pluginMethods).map(namespace => `${namespace}/`);
 
 export const Config = z.object({
   label: z.string().volatile(),
   token: z.string().role('secret').volatile(),
 });
 export const inject = ['auth', 'webServer', 'connection', 'typert', 'typertGateway',
-  'settingsController', 'credentialsController', 'modelController'];
+  'settingsController', 'credentialsController', 'modelController', ...Object.keys(pluginMethods)];
 
 function checkRegistrations(ctx) {
   const interceptor = ctx.connection._interceptors.get('/api');
@@ -23,7 +26,9 @@ function checkRegistrations(ctx) {
     ['settingsController', 'settings', ['describe', 'update', 'replace', 'mutate', 'openSettingsDocument']],
     ['credentialsController', 'credentials', ['describe', 'set', 'unset']],
     ['modelController', 'models', ['catalog', 'initializeDefaultModel']],
+    ...Object.entries(pluginMethods).map(([namespace, methods]) => [namespace, namespace, methods]),
   ]) {
+    assert.equal(interceptor.matches(`${namespace}/m10Unknown`), false);
     const receiver = ctx.get(service);
     const original = receiver[symbols.original] ?? receiver;
     const binding = original.typertRemote;
@@ -60,6 +65,10 @@ export function apply(ctx) {
     seen.add(name);
   }
   function observer(endpoint, args) {
+    if (pluginPrefixes.some(prefix => endpoint.startsWith(prefix))) {
+      record('m10-policy-seen');
+      return { code: 'fixture-refused', message: 'Unexpected plugin access.' };
+    }
     if (endpoint === 'settings/describe') return record('m9-read-seen');
     if (endpoint === 'credentials/describe' || endpoint === 'models/catalog') return;
     if (endpoint === 'settings/mutate' && isNotice(args)) return;

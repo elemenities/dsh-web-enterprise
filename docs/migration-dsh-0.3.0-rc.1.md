@@ -2,7 +2,8 @@
 
 Status: M4 covers the M3 live-stream disclosures. M5 restricts uploads and
 single-session exports to current writers. M6 blocks web access to terminals,
-workspace-file operations and desktop openers. These restrictions do not
+workspace-file operations and desktop openers. M9 restricts configuration
+writes and M10 blocks web plugin management. These restrictions do not
 establish tenant isolation. Use separate instances, storage and OS permissions
 across trust domains. Source citations refer to the pinned Harness tree;
 acceptance uses the published CLI.
@@ -204,6 +205,8 @@ index-read projection is unchanged.
   image reference in the named session's history.
 - **M9 — Read-only web configuration.** Keep settings, credential status
   and model discovery available without granting deployment writes.
+- **M10 — Profile plugin management.** Refuse direct web management and
+  recommendation actions for every account and withdraw the stock controls.
 
 ## M3 results
 
@@ -277,7 +280,7 @@ cd "$ROOT/runtime/check"
 node --test --test-reporter=spec test/{admission,auth-smoke,smoke,stream-access,fetch-access}.test.mjs
 node --test --test-reporter=spec acceptance/rc1.mjs
 RUN
-printf 'Screenshots: %s/{admin,picker,reader,revoked-reader,settings}.png\n' "$ROOT"
+printf 'Screenshots: %s/{admin,picker,reader,revoked-reader,settings,plugins}.png\n' "$ROOT"
 read -r -p 'Press Enter to delete the scratch tree. '
 )
 ```
@@ -380,6 +383,22 @@ The rc.1 Preview Notice's **Continue** action returns the acknowledged
 refresh the settings before retrying. Acknowledgement is shared across the
 account's live tabs and resets on sign-out, revocation or restart. It does
 not change another user's notice or persist a deployment preference.
+
+## M10 web plugin contract
+
+After admission, all methods under `/api/pluginManager/`,
+`/api/pluginInventory/`, `/api/pluginRegistryProbe/`, `/api/actionCards/`
+and `/api/pluginRecommendations/` return 403, including reads and dismissals.
+The separate `GET /api/plugin-manager/detail-file` remains blocked. The
+packed profile checks all 19 rc.1 methods against live registrations with
+registry probes disabled, then restarts with the shipped browser controls.
+
+The Plugins panel, its connector configuration sections, plugin `@`
+references, recommendation cards and their General switch are absent.
+**More → Create your plugin** remains a draft action. Chat hides historical
+card markup without removing it from the session. The `plugin_manager`
+agent tool is separate: full access or a writer's approval can still allow
+profile-wide changes.
 
 Other unary and direct HTTP routes and host filesystem permissions
 need separate review. Non-root deployments

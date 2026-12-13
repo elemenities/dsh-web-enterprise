@@ -171,6 +171,18 @@ const noticeOp = { op: "set", path: ["welcomeNoticeVersion"], value: version };
 const noticeArgs = { ns: notice, ops: [noticeOp], expectedRevision: 7 };
 const settingsWire = (method, args) => ({ type: "client-request", rpcId: "m9", method, payload: { args } });
 
+const pluginFamilies = Object.entries({
+	pluginManager: ["listBundles", "listPlugins", "listVersionExemptions", "registries", "inspect", "listVersions",
+		"readBundleDetail", "waitForInstall", "setVersionExemption", "setPluginEnabled", "setBundleEnabled",
+		"installBundle", "updateBundle", "removeBundle", "cancelInstall"],
+	pluginInventory: ["list"],
+	pluginRegistryProbe: ["fastest"],
+	actionCards: ["act"],
+	pluginRecommendations: ["describe"],
+});
+const pluginRpcs = pluginFamilies.flatMap(([ns, methods]) => methods.map(method => `${ns}/${method}`));
+const pluginSiblings = pluginFamilies.map(([ns, [method]]) => `${ns}Other/${method}`);
+
 test("host endpoints refuse every web account before Fetch, RPC policy or interceptors", async t => {
 	const f = await fixture(t, [trustedHost]);
 	f.watchRoutes();
@@ -182,39 +194,65 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 		"desktopFiles/canOpen", "desktopFiles/applications", "desktopFiles/open", "desktopFiles/unknown",
 		"session/openWorkspacePath", "settings/openSettingsDocument", "settings/openSettingsDocumentOther",
 		"settings/update", "settings/replace", "credentials/set", "credentials/unset", "models/initializeDefaultModel",
-		...["settings", "credentials", "models"].flatMap(ns => [`${ns}/`, `${ns}/unknown`, `${ns}/nested/verb`]),
+		...pluginRpcs,
+		...["settings", "credentials", "models", ...pluginFamilies.map(([ns]) => ns)]
+			.flatMap(ns => [`${ns}/`, `${ns}/unknown`, `${ns}/nested/verb`]),
 	];
 	const blocked = (response, verb) => refused(response, 403, verb);
 	const verbs = ["GET", "HEAD", "POST"];
 	for (const endpoint of ["settings/update", "credentials/set", "models/initializeDefaultModel", ...reviewed]) {
 		f.register(`/api/${endpoint}`, verbs);
 	}
+	const other = f.connection.createSharedFetchHandler("/other");
+	const alternate = (path, method, { headers, body, peer }) =>
+		other.fetch(new Request(`http://${headers.host}${path}`, { headers, method, body }), peer);
+	const carriers = [["/api", f.direct], ["/api", f.mounted], ["/other", alternate]];
 	for (const id of ["owner", "reader", "admin"]) {
 		const request = { sessionId: id === "admin" ? "admin-home" : "shared" };
-		const body = JSON.stringify({ ...envelope, method: "session/list", payload: { args: { request } } });
+		const wire = (method, args) => JSON.stringify({ ...envelope, method, payload: { args } });
+		const body = wire("session/list", { request });
+		const card = { agentId: request.sessionId, cardId: `card-${id}` };
+		const cardBodies = ["enable", "approve", "create", "restore", "undo", "cancel", "dismiss", "unknown", undefined]
+			.flatMap(verb => [
+				wire("actionCards/act", { ...card, verb }),
+				JSON.stringify({ agentId: "foreign", cardId: "other", verb, payload: { slot: "sidebar" } }),
+			]);
 		for (const authority of [host, trustedHost]) {
 			const options = { peer: f.admit(id), headers: { host: authority, cookie: `dsh_session=${id}` } };
-			for (const send of [f.direct, f.mounted]) {
+			for (const [channel, send] of carriers) {
 				for (const endpoint of endpoints) {
-					await blocked(await send(`/api/${endpoint}`, "POST", { ...options, body }));
-					await blocked(await send(`/api/${endpoint}?method=session/search&sessionId=foreign`, "POST", { ...options, body }));
+					const path = `${channel}/${endpoint}`;
+					await blocked(await send(path, "POST", { ...options, body }));
+					await blocked(await send(`${path}?method=session/search&sessionId=foreign`, "POST", { ...options, body }));
+				}
+				for (const endpoint of pluginRpcs) {
+					const path = `${channel}/${endpoint}`;
+					for (const verb of ["GET", "HEAD", "PUT", "DELETE"]) await blocked(await send(path, verb, options), verb);
+					await blocked(await send(path, "POST", { ...options, body: "{" }));
+					const args = endpoint === "pluginManager/listBundles" ? { options: {} } :
+						endpoint === "pluginRecommendations/describe" ? card : {};
+					for (const body of endpoint === "actionCards/act" ? cardBodies : [JSON.stringify(args), wire(endpoint, args)]) {
+						await blocked(await send(path, "POST", { ...options, body }));
+					}
 				}
 				for (const endpoint of reviewed) {
-					const path = `/api/${endpoint}`;
+					const path = `${channel}/${endpoint}`;
 					for (const verb of ["GET", "HEAD", "PUT", "DELETE"]) await blocked(await send(path, verb, options), verb);
 					const args = endpoint === mutate ? noticeArgs : endpoint === credentials ? { refs: [] } : {};
 					const post = { ...options, body: JSON.stringify(settingsWire(endpoint, args)) };
 					for (const query of ["?", "?method=settings/describe"]) await blocked(await send(path + query, "POST", post));
-					if (send === f.direct) await blocked(await send(path, "POST", post));
+					if (send !== f.mounted) await blocked(await send(path, "POST", post));
 				}
-				await blocked(await send("/api/terminal/list", "POST", { ...options, body: "{" }));
-				await blocked(await send("/api/desktopFiles/open", "HEAD", options), "HEAD");
+				await blocked(await send(`${channel}/terminal/list`, "POST", { ...options, body: "{" }));
+				await blocked(await send(`${channel}/desktopFiles/open`, "HEAD", options), "HEAD");
 			}
 		}
 	}
 	for (const channel of ["/api", "/other"]) {
 		const shared = f.connection.createSharedFetchHandler(channel);
-		await blocked(await shared.fetch(new Request(`http://${host}${channel}/terminal/list`)), "GET");
+		for (const endpoint of ["terminal/list", ...pluginRpcs]) {
+			await blocked(await shared.fetch(new Request(`http://${host}${channel}/${endpoint}`)), "GET");
+		}
 		for (const endpoint of [...reviewed, "settings/update", "credentials/set", "models/initializeDefaultModel"]) {
 			const body = JSON.stringify(settingsWire(endpoint, endpoint === mutate ? noticeArgs : {}));
 			await blocked(await shared.fetch(new Request(`http://${host}${channel}/${endpoint}`, {
@@ -224,17 +262,22 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 	}
 
 	// A registered but unreviewed Fetch operation would also refuse, but only after resolving the login.
-	const path = "/api/terminal/list";
-	f.register(path, verbs);
-	for (const send of [f.direct, f.mounted]) {
-		for (const verb of verbs) await blocked(await send(path, verb), verb);
+	for (const [ns, [method]] of [["terminal", ["list"]], ...pluginFamilies]) {
+		const path = `/api/${ns}/${method}`;
+		f.register(path, verbs);
+		for (const send of [f.direct, f.mounted]) {
+			for (const verb of verbs) await blocked(await send(path, verb), verb);
+		}
 	}
 	noDispatch(f.calls);
 	assert.deepEqual(f.calls.resolve, []);
 
-	assert.equal((await f.direct("/api/terminalOther/list", "POST")).status, 404);
-	assert.deepEqual(f.calls.lookups.splice(0), ["/api/terminalOther/list"]);
-	assert.deepEqual(f.calls.matches.splice(0), ["terminalOther/list"]);
+	for (const endpoint of ["terminalOther/list", ...pluginSiblings]) {
+		const path = `/api/${endpoint}`;
+		assert.equal((await f.direct(path, "POST")).status, 404);
+		assert.deepEqual(f.calls.lookups.splice(0), [path]);
+		assert.deepEqual(f.calls.matches.splice(0), [endpoint]);
+	}
 	noDispatch(f.calls);
 });
 
@@ -242,8 +285,9 @@ test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not
 	const f = await fixture(t, [trustedHost]);
 	const picker = ["directoryPicker/pick", "directoryPicker/list", "directoryPicker/createDirectory"];
 	const args = { request: { sessionId: "shared" } };
-	const body = JSON.stringify({ ...envelope, method: "terminal/list", payload: { args } });
-	const post = (endpoint, host) => f.mounted(`/api/${endpoint}`, "POST", { headers: { host }, body });
+	const post = (endpoint, host, method = "terminal/list") => f.mounted(`/api/${endpoint}`, "POST", {
+		headers: { host }, body: JSON.stringify({ ...envelope, method, payload: { args } }),
+	});
 	for (const endpoint of picker) {
 		const response = await post(endpoint, trustedHost);
 		assert.equal(response.status, 403);
@@ -252,8 +296,8 @@ test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not
 	noDispatch(f.calls);
 	assert.deepEqual(f.calls.resolve, []);
 
-	async function allowed(endpoint, authority) {
-		const response = await post(endpoint, authority);
+	async function allowed(endpoint, authority, method) {
+		const response = await post(endpoint, authority, method);
 		assert.equal(response.status, 200);
 		assert.deepEqual((await response.json()).result, { ok: true, value: receipt });
 		assert.deepEqual(f.calls.policy.shift(), { endpoint, args, principal: f.accounts.get("owner") });
@@ -265,6 +309,8 @@ test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not
 	for (const endpoint of picker) await allowed(endpoint, host);
 	await allowed("terminalOther/list", trustedHost);
 	await allowed("settingsOther/openSettingsDocument", trustedHost);
+	for (const endpoint of pluginSiblings) await allowed(endpoint, trustedHost, "actionCards/act");
+	await allowed("session/observeSession", trustedHost, "pluginManager/installBundle");
 	noDispatch(f.calls);
 });
 

@@ -33,6 +33,12 @@
 
 首次使用时，请在「预览版说明」中点击「继续」。同一账号的标签页共享本次确认，刷新后仍有效；退出登录、登录被撤销或服务重启后需要重新确认。此操作不修改其他用户的设置。
 
+## 插件管理
+
+网页端不再提供「插件」面板、插件 `@` 引用或推荐卡片。包括管理员在内的所有账号都不能通过网页插件管理接口查看或更改当前配置中的插件。历史卡片在聊天中隐藏，原始内容仍保留在会话记录中。「更多 → 创建你的插件」仍可起草提示。
+
+请联系主机运维人员管理插件。智能体的 `plugin_manager` 工具不受上述接口限制：在 `danger-full-access` 模式下或经会话写入者逐次批准后，它仍可更改整个配置，影响所有会话。
+
 ## 网页端的主机访问限制
 
 所有网页账号（包括通过回环地址访问的管理员和会话创建者）都不能使用终端、浏览工作区文件，或在主机的桌面应用中打开文件、目录和设置文档。部分入口仍可见，但操作会被拒绝。
@@ -67,7 +73,7 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 
 ## 工作原理
 
-- `cordis.patch.yml` 禁用原生 `connection`、`authentication-token`、`remote-connection` 和 `ui-open-in-app`，启用企业连接、本地账号、远程服务、企业 UI 和会话访问控制。
+- `cordis.patch.yml` 禁用原生 `connection`、`authentication-token`、`remote-connection`、`ui-open-in-app` 以及插件管理和推荐卡片的网页界面，启用企业连接、本地账号、远程服务、企业 UI 和会话访问控制。
 - Host 半边通过 `./host/*` 子路径导出挂载；三个浏览器半边（carrier / remotes / UI）合并为单一客户端包 `lib/client.js`，在页面模块表中注册后按 carrier → remotes → UI 顺序挂载
 - dsh 运行环境提供 `@deepseek-ai/*` 对等依赖；插件另行声明 `ws` 和 `zod` 为直接依赖。
 - `lib/` 预构建产物直接入库，安装时无构建步骤，也不触发 pnpm 的构建脚本白名单
@@ -93,6 +99,10 @@ Unreviewed registered Fetch routes are blocked for everyone, including file prev
 **Shared settings are read-only.** All web users, including admins, can see redacted settings, whether named credentials are configured, and the model catalog. Ask the host operator to change settings, credentials or the deployment default. Preferences such as the theme may not persist. Account, role and group administration and per-session model selection keep their own permissions.
 
 Click **Continue** on the Preview Notice. The choice survives refreshes and is shared by the same account’s active tabs, not by other users. Sign-out, revocation or server restart resets it.
+
+**Plugin management:** No web account, including an admin, can inspect or change the profile through the plugin management API. The Plugins panel, plugin `@` references and recommendation cards are unavailable. Chat hides old cards without deleting their text from history. **More → Create your plugin** still starts a draft.
+
+Ask the host operator to manage plugins. The separate `plugin_manager` agent tool can still change the profile for all sessions under `danger-full-access` or with a session writer's approval for each call.
 
 **Web access to the host:** The web profile blocks terminals, workspace file browsing and opening files, folders or settings documents in desktop apps, even for admins and session creators on loopback. Some controls may remain visible but refuse the action. The group workspace picker can still list and create directories or use the native folder chooser when the `Host` header names a loopback address. This checks the header, not the client's network address, and is not a filesystem sandbox.
 
