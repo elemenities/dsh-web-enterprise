@@ -1,7 +1,7 @@
 // Recorded policy decisions only; this is not a substitute for packed acceptance.
 try {
-  const { directCases, directVerdict } = await import('./rc1-direct-cases.mjs');
-  const { code, lines } = directVerdict(directCases);
+  const { directPolicy } = await import('./rc1-release-gate.mjs');
+  const { code, lines } = await directPolicy();
   console.log(lines.join('\n'));
   process.exitCode = code;
 } catch {

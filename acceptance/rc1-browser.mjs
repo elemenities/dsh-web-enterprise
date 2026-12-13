@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -7,6 +7,7 @@ import { chromium } from 'playwright'
 import { createDirectBrowser } from './rc1-direct-browser.mjs'
 import { checkNoticeResult, noticeArgs, noticeNamespace } from './rc1-fetch.mjs'
 import { cardSample, pluginMethods } from './rc1-plugin-cases.mjs'
+import { captureNames } from './rc1-release-gate.mjs'
 import { browserMinimums, roleCases, unaryCases } from './rc1-unary-cases.mjs'
 import { auditPost, checkBrowserMinimums, validateCases } from './rc1-unary.mjs'
 
@@ -445,6 +446,8 @@ async function sharedSession(page, panel, state, writable, evidence) {
 export async function browser(api, state) {
   const { origin, root, accounts, login, rpc, diag } = api
   const casesById = validateCases(unaryCases, roleCases, browserMinimums)
+  const contexts = []
+  const captures = []
   let stage = 'launch Chromium'
   let clientFailure
   const check = name => {
@@ -455,7 +458,9 @@ export async function browser(api, state) {
     assert.equal(new URL(page.url()).origin, origin)
     assert.equal(await page.locator('input[type=password]:visible').count(), 0)
     if (clientFailure) throw new Error(clientFailure)
-    await page.screenshot({ path: join(root, `${name}.png`), animations: 'disabled', mask: [page.locator('input[type=password]')] })
+    assert.ok(name === 'failure' || captureNames.includes(name))
+    const bytes = await page.screenshot({ path: join(root, `${name}.png`), animations: 'disabled', mask: [page.locator('input[type=password]')] })
+    if (name !== 'failure') captures.push([name, createHash('sha256').update(bytes).digest('hex')])
   }
 
   async function isolated(client, role, run) {
@@ -544,6 +549,7 @@ export async function browser(api, state) {
       if (browserMinimums[role].some(id => error.message === `missing-browser-operation ${id}`)) clientFailure = error.message
       throw error
     }
+    contexts.push(role)
     if (role === 'new member') {
       diag('Chromium new member: Continue, reload, read-only Models, Enterprise and fresh notice after logout passed')
     } else {
@@ -846,6 +852,7 @@ export async function browser(api, state) {
     } finally {
       await client.close()
     }
+    return { contexts, captures }
   } catch (error) {
     // Playwright call logs can contain fill arguments, form markup or headers.
     const line = error?.stack?.match(/rc1-browser\.mjs:\d+:\d+/)?.[0]

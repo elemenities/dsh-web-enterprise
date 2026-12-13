@@ -1,9 +1,7 @@
 // Run after focused and packed acceptance. This only checks recorded holds.
 try {
-  const { validateCases, releaseVerdict } = await import('./rc1-unary.mjs');
-  const { unaryCases, roleCases, browserMinimums } = await import('./rc1-unary-cases.mjs');
-  validateCases(unaryCases, roleCases, browserMinimums);
-  const { code, lines } = releaseVerdict(unaryCases);
+  const { unaryPolicy } = await import('./rc1-release-gate.mjs');
+  const { code, lines } = await unaryPolicy();
   console.log(lines.join('\n'));
   process.exitCode = code;
 } catch {

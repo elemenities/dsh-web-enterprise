@@ -18,6 +18,7 @@ import {
 	rejectHostCapabilities, rejectOperations, rejectPluginAccess, rejectReferenceAccess, rejectSettingsAtAdmission,
 } from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
+import { validateReceipt } from './rc1-release-gate.mjs';
 import { directCases, validateDirectCases } from './rc1-direct-cases.mjs';
 import { directSignal } from './rc1-direct-registry.mjs';
 import {
@@ -65,7 +66,13 @@ function install(diag) {
 	run(process.execPath, cli, 'plugin', '--profile', 'web', 'add', `file:${join(cwd, pack.filename)}`);
 	const manifest = JSON.parse(readFileSync(join(profile, 'package.json')));
 	assert.deepEqual(manifest.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', pack.name]);
-	diag(`plugin ${pack.integrity}; lock SHA256 runtime ${digest(join(root, 'runtime/package-lock.json'))}, profile ${digest(join(profile, 'pnpm-lock.yaml'))}`);
+	const installed = {
+		integrity: pack.integrity,
+		runtime: digest(join(root, 'runtime/package-lock.json')),
+		profile: digest(join(profile, 'pnpm-lock.yaml')),
+	};
+	diag(`plugin ${installed.integrity}; lock SHA256 runtime ${installed.runtime}, profile ${installed.profile}`);
+	return installed;
 }
 
 async function boot(diag, exercise, patch, { waitForImages = false, settings, unary = false, direct = false, trustedHost } = {}) {
@@ -279,17 +286,23 @@ async function withoutAccess(api) {
 }
 
 test('packed rc.1 web profile', async t => {
-	const caches = new Set();
+	const caches = new Map();
 	const diag = (message, cache) => {
 		if (cache === undefined) return t.diagnostic(message);
-		if (!caches.has(message)) t.diagnostic(`Direct ${message} cache: ${cache}`);
-		caches.add(message);
+		if (caches.has(message)) return;
+		caches.set(message, cache);
+		t.diagnostic(`Direct ${message} cache: ${cache}`);
 	};
+	const boots = [];
+	async function runBoot(id, ...args) {
+		await boot(diag, ...args);
+		boots.push(id);
+	}
 	const evidence = createRoleEvidence(roleCases);
-	install(diag);
-	await boot(diag, api => admission(api, evidence));
+	const installed = install(diag);
+	await runBoot('admission', api => admission(api, evidence));
 	diag('HTTP authentication, admin permissions, mux and revocation passed');
-	await boot(diag, withoutAccess, [{ id: 'session-access', disabled: true }]);
+	await runBoot('without-access', withoutAccess, [{ id: 'session-access', disabled: true }]);
 	diag('Missing access provider: protected RPC, uploads, exports and mux refused');
 	const marker = () => ({ id: randomUUID(), text: `marker${randomBytes(10).toString('hex')}` });
 	const markers = {
@@ -305,7 +318,7 @@ test('packed rc.1 web profile', async t => {
 		label: hex(), token: hex(), marker: hex(), present: `M9_PRESENT_${hex()}`, absent: `M9_ABSENT_${hex()}`,
 	};
 	let state;
-	await boot(diag, async api => {
+	await runBoot('seeded', async api => {
 		await checkTrustedHost(api);
 		state = await sessions(api, markers, settings, evidence);
 	}, [
@@ -319,7 +332,7 @@ test('packed rc.1 web profile', async t => {
 			referenceFixture('enabled'),
 		] },
 	], { waitForImages: true, settings, trustedHost: 'm13.invalid' });
-	await boot(diag, api => defaultReferences(api, state), [{ insert: [
+	await runBoot('registrations', api => defaultReferences(api, state), [{ insert: [
 		referenceFixture('default'),
 		{ id: 'm12-unary', name: new URL('./rc1-unary-fixture.mjs', import.meta.url).href },
 		{ id: 'm13-direct', name: new URL('./rc1-direct-fixture.mjs', import.meta.url).href },
@@ -327,11 +340,16 @@ test('packed rc.1 web profile', async t => {
 	diag('Direct WebServer registrations and idle listener counts matched');
 	diag('Observed default web configuration: unary registrations match the reviewed bindings');
 	diag('Reference discovery refused; private seed expanded only with the resolver re-enabled');
-	await boot(diag, async api => {
+	let browserEvidence;
+	await runBoot('restart', async api => {
 		await persisted(api, state, settings.present, evidence);
 		diag('Restart without fixtures: persisted projections, mixed library and clean settings passed');
-		await browser(api, state);
+		browserEvidence = await browser(api, state);
 	});
 	evidence.finish();
 	diag('Unary role decisions passed, including removal, restoration and restart');
+	const { contexts, captures } = browserEvidence;
+	const receipt = { ...installed, cache: Object.fromEntries(caches), boots, contexts, captures };
+	validateReceipt(receipt);
+	t.log('rc1: packed evidence', receipt);
 });

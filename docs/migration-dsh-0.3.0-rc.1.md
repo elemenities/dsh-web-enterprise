@@ -4,8 +4,10 @@ Status: M4 covers the M3 live-stream disclosures. M5 restricts uploads and
 single-session exports to current writers. M6 blocks web access to terminals,
 workspace-file operations and desktop openers. M9 restricts configuration
 writes and M10 blocks web plugin management. M11 withdraws reference discovery
-and automatic session snapshots. These restrictions do not establish tenant
-isolation. Use separate instances, storage and OS permissions
+and automatic session snapshots. M12 and M13 check unary and direct web
+access. M14 combines regression checks, visual review and both recorded
+policy decisions. These checks do not establish tenant isolation.
+Use separate instances, storage and OS permissions
 across trust domains. Source citations refer to the pinned Harness tree;
 acceptance uses the published CLI.
 
@@ -210,8 +212,19 @@ index-read projection is unchanged.
   recommendation actions for every account and withdraw the stock controls.
 - **M11 — Session and file references.** Block both discovery APIs and
   disable automatic cross-session snapshots independently of the picker.
+- **M12 — Unary coverage.** Compare observed unary bindings with the
+  reviewed register. Check role decisions across membership removal,
+  restoration and restart, and require browser calls for each role.
+- **M13 — Direct web access.** Check WebServer registrations and actual
+  responses, including admission, cache directives and mux upgrades.
+  Account and MCP OAuth callback checks cover idle listeners only.
+- **M14 — Release decision.** Require complete focused and packed runs,
+  visual review of this run's captures and two independent policy decisions.
 
 ## M3 results
+
+These are historical results. The current procedure below adds a separate
+registration check, bringing the packed run to five boots.
 
 The three focused test files passed (36 tests, zero skips). The separate
 packed-profile test passed across four boots: normal, access provider
@@ -246,46 +259,70 @@ version exemption. No Harness changes, model credentials or model calls.
 
 ## Reproduce acceptance
 
-Run on Linux x64 in Bash from the checkout with npm, curl, unzip, network
-access and Chromium's system libraries. The private runtime provides the
-`@deepseek-ai/*` peers. The plugin declares both `ws` and `zod` as direct
-dependencies. The runner reports the tarball's SHA-512 integrity and both
-lockfile SHA-256 digests; the profile lock references the temporary tarball.
+From the plugin checkout root on Linux x64, use an interactive terminal
+with Bash, `node`, `npm`, `curl`, `unzip`, network access to npm and the
+Playwright CDN, and Chromium's system libraries. No desktop, global dsh
+installation, existing profile or model credentials are needed.
 
 ```bash
-(
-set -eu
-umask 077
-PLUGIN="$PWD"
-ROOT=$(mktemp -d)
-trap 'rm -rf -- "$ROOT"' EXIT
-mkdir -p "$ROOT"/{home,dsh,agents,config,data,cache,state,tmp,pnpm,work,runtime}
-env -i ROOT="$ROOT" PLUGIN="$PLUGIN" HOME="$ROOT/home" \
-  PATH="$(dirname "$(node -p 'process.execPath')"):/usr/bin:/bin" \
-  DSH_HOME="$ROOT/dsh" DSH_AGENTS_HOME="$ROOT/agents" DSH_TELEMETRY_DISABLED=1 \
-  XDG_CONFIG_HOME="$ROOT/config" XDG_DATA_HOME="$ROOT/data" \
-  XDG_CACHE_HOME="$ROOT/cache" XDG_STATE_HOME="$ROOT/state" \
-  TMPDIR="$ROOT/tmp" npm_config_cache="$ROOT/cache/npm" PNPM_HOME="$ROOT/pnpm" \
-  PLAYWRIGHT_BROWSERS_PATH="$ROOT/browsers" bash -eu <<'RUN'
-cd "$ROOT/work"
-npm install --prefix "$ROOT/node" --ignore-scripts --no-audit --no-fund --save-exact node-linux-x64@26.13.1
-export PATH="$ROOT/node/node_modules/node-linux-x64/bin:$PATH"
-npm install --prefix "$ROOT/runtime" --no-audit --no-fund --save-exact \
-  @deepseek-ai/dsh@0.3.0-rc.1 pnpm@11.28.5 ws@8.21.3 playwright@1.56.1
-export PATH="$ROOT/runtime/node_modules/.bin:$PATH"
-curl -fsSL https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1194/chromium-linux.zip -o "$ROOT/tmp/chromium.zip"
-unzip -q "$ROOT/tmp/chromium.zip" -d "$ROOT/chrome"
-export RC1_CHROMIUM="$ROOT/chrome/chrome-linux/chrome"
-export CLI="$ROOT/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js"
-mkdir "$ROOT/runtime/check"
-cp -R "$PLUGIN"/{package.json,cordis.patch.yml,lib,test,acceptance} "$ROOT/runtime/check/"
-cd "$ROOT/runtime/check"
-node --test --test-reporter=spec test/{admission,auth-smoke,smoke,stream-access,fetch-access}.test.mjs
-node --test --test-reporter=spec acceptance/rc1.mjs
-RUN
-printf 'Screenshots: %s/{admin,picker,reader,revoked-reader,settings,plugins,commands}.png\n' "$ROOT"
-read -r -p 'Press Enter to delete the scratch tree. '
-)
+bash acceptance/rc1-release.sh
+```
+
+1. **Setup.** The command takes no arguments. It creates a private tree
+   under `/tmp` with a fresh home, caches and web profile. It installs
+   Node 26.13.1, `@deepseek-ai/dsh@0.3.0-rc.1`, pnpm 11.28.5, ws 8.21.3,
+   Playwright 1.56.1 and Chromium build 1194. The runtime supplies the
+   `@deepseek-ai/*` peers.
+2. **Focused.** All eight test files must pass without skips: admission,
+   auth smoke, smoke, stream access, Fetch access, unary coverage, direct
+   coverage and the release gate. Stream access includes stream policy.
+3. **Packed.** One test installs the checkout tarball into the real web
+   profile at `/` on loopback. It checks admission, a disabled access
+   provider, seeded data, registrations and a clean restart, in that order.
+   The final boot exercises five isolated browser contexts: admin, outsider,
+   owner, reader and new member. The `PASS` lines report regression results,
+   not approval. Record the tarball integrity, runtime and profile lock
+   SHA-256 digests and login, session and shell cache classes. The profile
+   lock references the temporary tarball. An `absent` cache directive is
+   evidence for review, not a passing cache policy.
+4. **Captures and review.** At `REVIEW`, open all seven PNGs in the printed
+   private directory. Compare them with the checklist below. The command
+   checks the exact file set and matches each image to the browser's bytes
+   both before and after your answer. It does not judge the images.
+
+| Image | What to verify |
+|---|---|
+| `admin.png` | Enterprise administration roster includes the new member; no password is visible. |
+| `picker.png` | The hosted directory chooser shows scratch folders. |
+| `reader.png` | The shared conversation shows its image and a read-only composer. |
+| `revoked-reader.png` | The personal view no longer shows the group conversation, image or workspace. |
+| `settings.png` | Models configuration is read-only and shows no credential values. |
+| `plugins.png` | More retains plugin creation but not plugin management or browsing. |
+| `commands.png` | The slash-command menu appears over the writable composer. |
+
+Type exactly `REVIEWED` and press Enter **only if all seven match**.
+Otherwise press Enter without typing to reject the review. Keep the images
+private. The launcher removes the entire scratch tree on exit, including
+on failure. There is no non-interactive review option.
+
+**Policy.** Only after review and the second image check does the command
+evaluate both registers. `POLICY unary` and `POLICY direct` count held
+topic/ID pairs, not distinct routes. A hold is an unresolved decision, not
+a finding that the route is vulnerable. Read the final line and exit status:
+
+| Result | Exit | Meaning |
+|---|---|---|
+| `GO` | 0 | All checks and review completed, and neither register records a blocker. This is local rc.1 acceptance only, not publication or deployment approval. |
+| `HOLD` | 2 | Checks and review completed, but at least one policy question remains open. |
+| `ERROR <stage>` | 1 | Setup, focused tests, packed test, captures, review or policy evaluation failed or was incomplete. There is no release decision. |
+
+To inspect recorded decisions alone, run either command separately with
+Node. Neither runs regression tests, reviews images or gives an integrated
+release decision.
+
+```bash
+node acceptance/rc1-unary-release.mjs
+node acceptance/rc1-direct-release.mjs
 ```
 
 ## M4 stream acceptance
@@ -425,7 +462,14 @@ Only the override should attach private content. Neither run submits a
 prompt. A final restart without overlays checks the browser, including
 `/` commands before and after literal `@` input.
 
-Other unary and direct HTTP routes and host filesystem permissions
-need separate review. Non-root deployments
-and a broader client transport migration were not tested. The missing
-`.agents/` specifications remain unavailable.
+## Remaining policy and coverage limits
+
+Unary holds concern target contracts, deployment authority, resource
+binding and insufficient evidence. Direct holds concern the login method,
+caching of sensitive responses, anonymous content and callback scope.
+Passing regression tests does not resolve these questions.
+
+Acceptance covers one trust domain only. It does not exercise active OAuth
+callbacks, establish host filesystem permissions, test non-root deployments
+or cover a broader client transport migration. The original `.agents/`
+specifications remain unavailable.
