@@ -86,6 +86,55 @@ test("admission: valid session admits the principal's cached Peer", async (t) =>
 	assert.strictEqual(askedGeneration, 7, "admission must stamp the current cache generation");
 });
 
+test("admission: direct desktop launch routes are forbidden without masking earlier failures", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { createEnterpriseAuthorizer } = await import(PLUGIN);
+	const principal = { userId: "u1", roles: ["admin"] };
+	const peer = { tag: "peer-for-u1" };
+	let syncCalls = 0;
+	let generation = 7;
+	const services = new Map([
+		["auth", { resolveTokenSync(token) { syncCalls++; return token === "tok" ? principal : void 0; } }],
+		["connection", {
+			generationOf: () => 7,
+			peerForPrincipal: (p, stamp) => p === principal && stamp === generation ? peer : void 0,
+		}],
+		["sessionAccess", {}],
+	]);
+	const authorize = createEnterpriseAuthorizer(contextWith(services), []);
+	const login = { ...LOOPBACK, cookie: "dsh_session=tok" };
+	const decide = (path, method, headers = login, policy = "required") =>
+		authorize({ ...requestOf(headers, path), method }, policy);
+	const deny = status => ({ kind: "deny", status });
+	const open = "/open-in-app/open";
+	const paths = ["/open-in-app", "/open-in-app/", "/open-in-app/apps?refresh=1",
+		"/open-in-app/icon/acceptance", open, "/open-in-app/future/child?x=1"];
+	for (const headers of [{ ...login, host: "evil.example.com" }, { ...login, origin: "https://evil.example.com" }]) {
+		assert.deepStrictEqual(decide(open, "POST", headers), deny(403));
+	}
+	assert.deepStrictEqual(decide(open, "POST", LOOPBACK), deny(401));
+	for (const path of ["/login", "/api/auth/session"]) {
+		assert.deepStrictEqual(decide(path, "GET", login, "anonymous"), { kind: "allow" });
+	}
+	assert.strictEqual(syncCalls, 0);
+
+	for (const path of paths) {
+		for (const method of ["GET", "POST", "HEAD"]) {
+			const before = syncCalls;
+			assert.deepStrictEqual(decide(path, method, login, "anonymous"), deny(403));
+			assert.strictEqual(syncCalls, before);
+			assert.deepStrictEqual(decide(path, method), deny(403));
+			assert.strictEqual(syncCalls, before + 1);
+		}
+	}
+	assert.deepStrictEqual(decide("/open-in-app-other", "GET"), { kind: "allow", peer });
+	assert.deepStrictEqual(decide(open, "POST", { ...LOOPBACK, cookie: "dsh_session=stale" }), deny(401));
+	services.delete("sessionAccess");
+	assert.deepStrictEqual(decide(open, "POST"), deny(503));
+	generation++;
+	assert.deepStrictEqual(decide(open, "POST"), deny(401));
+});
+
 test("admission: revoked/expired session (undefined resolution) denies 401", async (t) => {
 	if (!await runtimeAvailable(t)) return;
 	const { createEnterpriseAuthorizer } = await import(PLUGIN);

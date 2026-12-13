@@ -4,7 +4,7 @@ import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { connect, guard, protocol } from './rc1-streams.mjs';
 import { events } from './rc1-events.mjs';
-import { blockedRoutes, readExports, rejectExports, rejectOperations, writerOperations } from './rc1-fetch.mjs';
+import { blockedRoutes, readExports, rejectExports, rejectHostCapabilities, rejectOperations, writerOperations } from './rc1-fetch.mjs';
 
 const roles = ['owner', 'reader', 'outsider', 'admin'];
 const list = (api, user) => api.rpc(user, 'session/list', { _request: {} });
@@ -484,6 +484,12 @@ export async function sessions(api, markers) {
   };
   const other = await watching(api, users, state, 'fresh', views =>
     liveCreates(api, users, state, views, personal, group, ownReader, ownAdmin, ownOutsider));
+  for (const role of roles) {
+    await rejectHostCapabilities(api, users[role], group.id, state.groupPath);
+  }
+  for (const session of [personal, ownReader, ownOutsider, ownAdmin]) {
+    await rejectHostCapabilities(api, users[session.role], session.id, state.personalPaths[session.role]);
+  }
   await protocol(api, outsider, guard(state, 'outsider'), ownOutsider.id);
   await events(api, users, state, markers);
   for (const session of [personal, group, other, ownOutsider, ownAdmin]) {

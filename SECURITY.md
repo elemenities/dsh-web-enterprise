@@ -4,8 +4,8 @@ This document describes the security architecture of the enterprise plugin,
 including the authorization model, known gaps, and mitigations.
 
 **Do not share an instance across trust boundaries.** The rc.1 acceptance
-profile tests specific conversations, streams, uploads and exports, not
-general isolation of host actions or the filesystem. Use separate instances,
+profile tests specific conversations, streams, uploads, exports and host
+access restrictions, not general filesystem isolation. Use separate instances,
 storage and OS permissions for each trust domain.
 
 ## Authentication
@@ -36,8 +36,9 @@ enterprise carrier (`lib/host/connection-enterprise.js`):
    (admission listener; fails closed before seeding settles). Unauthenticated
    requests receive 401.
 
-3. **RPC authorization**: `auth.authorizeRpc(method, payload)` consults registered
-   access policies. Rejections return 403 with the policy's error code.
+3. **RPC authorization**: the carrier refuses blocked host operations before
+   dispatch. For ordinary RPCs, `auth.authorizeRpc(method, payload)` consults
+   registered access policies. Rejections return 403 with the policy's error code.
    If `sessionAccess` is unavailable, authenticated protected API calls,
    uploads and mux upgrades fail closed with 503. Anonymous login and
    session discovery remain available.
@@ -48,6 +49,29 @@ enterprise carrier (`lib/host/connection-enterprise.js`):
    `$events/result` dispatch requires to match the subscribed stream. The
    `remoteAccess` gate is skipped for owner peers (by design — the carrier is
    the authz layer).
+
+### Web access to host capabilities
+
+The following restrictions apply to every web account, including session
+creators and administrators on loopback or a configured trusted host:
+
+- The mounted and shared carriers refuse `terminal/`, `workspaceFiles/` and
+  `desktopFiles/` operations, including capability queries and new verbs.
+  They also refuse `settings/openSettingsDocument` and
+  `session/openWorkspacePath`. The dispatched URL determines the operation,
+  not a method or session claimed in the body.
+- The mux refuses `terminal/watch`, `terminal/retain`, `terminal/attach`
+  and `workspaceFiles/changes` without closing unrelated subscriptions.
+- WebServer admission denies `/open-in-app` and its descendants, including
+  the catalog, icons and launch action. Disabling the browser contribution
+  removes the stock control; the server enforces the restriction separately.
+
+The group workspace picker is a deliberate exception. `directoryPicker/pick`,
+`directoryPicker/list` and `directoryPicker/createDirectory` require a loopback
+`Host` authority, even if other hosts are trusted. Depending on the picker,
+users can still browse and create directories or invoke the native folder
+chooser. These checks do not confine filesystem access, restrict trusted
+in-process calls or establish a general policy for settings and credentials.
 
 ### Index-read projection
 
@@ -170,14 +194,15 @@ A writable ID does not authorize an arbitrary file path. `/api/file`,
 and both `/api/deepseek-chat-import/{archive,account}` operations are
 blocked when registered. Expect lost preview bytes, change views, related
 desktop actions, chat import and some plugin imagery. New registered routes
-need explicit review. Direct WebServer routes (including `/open-in-app/*`),
-other unary methods, settings and OS filesystem permissions are separate
-surfaces, not protected by this allowlist.
+need explicit review. The host restrictions above are separate from this
+Fetch allowlist. Neither covers arbitrary WebServer routes or unary methods.
 
 ## Trust model
 
-- **Loopback**: requests from `127.0.0.0/8`, `::1`, and `localhost` are trusted
-  by default.
+- **Loopback**: the default trust check accepts `Host` authorities naming
+  `127.0.0.0/8`, `::1` or `localhost`. It does not verify the client's socket
+  address. Restrict network access separately and ensure a reverse proxy
+  does not rewrite an external authority to a trusted loopback one.
 - **trustedHosts**: configured hosts are added to the trust set. Entries must be
   valid `host:port` authorities.
 - **Origin check**: when an `Origin` header is present, it must match the request

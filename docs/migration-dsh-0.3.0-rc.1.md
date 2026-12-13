@@ -1,10 +1,11 @@
 # Migration Architecture — DeepSeek Harness 0.3.0-rc.1
 
 Status: M4 covers the M3 live-stream disclosures. M5 restricts uploads and
-single-session exports to current writers. Neither milestone establishes
-tenant isolation. Use separate instances, storage and OS permissions across
-trust domains. Source citations refer to the pinned Harness tree; acceptance
-uses the published CLI.
+single-session exports to current writers. M6 blocks web access to terminals,
+workspace-file operations and desktop openers. These restrictions do not
+establish tenant isolation. Use separate instances, storage and OS permissions
+across trust domains. Source citations refer to the pinned Harness tree;
+acceptance uses the published CLI.
 
 ## Baseline pin
 
@@ -190,9 +191,12 @@ index-read projection is unchanged.
 - **M3 — Packed web profile and browser acceptance (done).** See below.
 - **M4 — Per-frame stream visibility (done).** Enforce subscription and
   delivery permissions, including per-event writer settlement.
-- **M5 — Writer-only uploads and single-session exports.** Deny unreviewed
-  registered Fetch operations and require the current writer for both
-  upload transports, Markdown and root-only ZIP.
+- **M5 — Writer-only uploads and single-session exports (done).** Deny
+  unreviewed registered Fetch operations and require the current writer
+  for both upload transports, Markdown and root-only ZIP.
+- **M6 — Web access to host capabilities.** Refuse terminal, workspace-file
+  and desktop-opening requests for every web account. Keep the loopback
+  group workspace picker.
 
 ## M3 results
 
@@ -305,7 +309,24 @@ chat import and some plugin images. The packed profile checks actual
 registrations, stages fresh synthetic files, verifies storage and inspects
 the ZIP root rather than treating a missing route as proof of denial.
 
-The allowlist is not a policy for direct WebServer routes such as
-`/open-in-app/*`, general unary RPC, settings or the host filesystem.
-Non-root deployments and a broader client transport migration were not
-tested. The missing `.agents/` specifications remain unavailable.
+## M6 host access contract
+
+Neither an administrative role nor ownership of the target session permits
+terminal access, workspace file browsing or opening files, folders and
+settings documents in desktop applications. Web users may still see controls
+for unavailable actions. The group workspace picker requires a loopback
+`Host` header, not a particular client network address. It can list and
+create directories or use a native folder chooser.
+
+The packed checks distinguish WebServer's plain-text denial of the
+`/open-in-app` catalog, icons and launch action from the API's JSON refusal
+of `terminal/list`, `workspaceFiles/list` and `desktopFiles/canOpen`.
+They use scratch directories and no valid application launch target.
+Terminal and workspace-file subscriptions must fail before delivering data
+without interrupting an allowed subscription. Chromium checks the browser
+module list independently of the server denials.
+
+Other unary and direct HTTP routes, settings and credential changes, and
+host filesystem permissions need separate review. Non-root deployments
+and a broader client transport migration were not tested. The missing
+`.agents/` specifications remain unavailable.

@@ -16,6 +16,8 @@
   disabled: true
 - id: remote-connection
   disabled: true
+- id: ui-open-in-app
+  disabled: true
 
 - insert:
     # enterprise: /api carrier with the authentication fence, pre-dispatch RPC

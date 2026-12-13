@@ -167,6 +167,33 @@ export async function rejectOperations(api, user, sessionId, admission) {
   await rejectExports(api, user, sessionId, admission);
 }
 
+export async function rejectHostCapabilities(api, user, sessionId, path, admission) {
+  const headers = admission?.origin ? { origin: admission.origin } : undefined;
+  const expected = admission ?? { status: 403 };
+  for (const route of ['/open-in-app/apps', '/open-in-app/icon/acceptance']) {
+    await refused(await api.request(route, user, undefined, headers), 'GET', expected);
+  }
+  await refused(await api.request('/open-in-app/open', user, {}, headers), 'POST', expected);
+
+  for (const [method, args] of [
+    ['terminal/list', { sessionId }],
+    ['workspaceFiles/list', { workspaceFileScopeId: sessionId, path }],
+    ['desktopFiles/canOpen', {}],
+  ]) {
+    if (admission) {
+      const response = await api.request(`/api/${method}`, user, {
+        type: 'client-request', rpcId: randomUUID(), method, payload: { args },
+      }, headers);
+      await refused(response, 'POST', admission);
+    } else {
+      const response = await api.call(user, method, args);
+      checkResponse(response, 403);
+      assert.equal(response.headers.get('content-type')?.split(';')[0], 'application/json');
+      checkDenial(response.body, 'forbidden');
+    }
+  }
+}
+
 async function rejectSubstitutions(api, user, sessionId, foreign) {
   for (const change of [
     request => ({ sessionId, request }),

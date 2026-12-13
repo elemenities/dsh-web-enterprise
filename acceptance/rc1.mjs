@@ -13,7 +13,7 @@ import { stripVTControlCharacters } from 'node:util';
 import WebSocket from 'ws';
 import { sessions, persisted } from './rc1-sessions.mjs';
 import { triggers } from './rc1-events.mjs';
-import { rejectOperations } from './rc1-fetch.mjs';
+import { rejectHostCapabilities, rejectOperations } from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
 
 const { ROOT: root, PLUGIN: plugin, CLI: cli, DSH_HOME: home } = process.env;
@@ -165,9 +165,15 @@ async function deniedSocket(ws, status) {
 	assert.equal(response.statusCode, status);
 }
 
+async function rejectAtAdmission(api, user, admission) {
+	const sessionId = randomUUID();
+	await rejectOperations(api, user, sessionId, admission);
+	await rejectHostCapabilities(api, user, sessionId, api.root, admission);
+}
+
 async function admission(api) {
 	const { origin, request, login, rpc, call, socket, stream } = api;
-	const revoked = user => rejectOperations(api, user, randomUUID(), { status: 401 });
+	const revoked = user => rejectAtAdmission(api, user, { status: 401 });
 	assert.equal((await request('/login')).status, 200);
 	assert.deepEqual(await (await request('/api/auth/session')).json(), { authenticated: false });
 	for (const path of ['/', '/api/session/list']) assert.equal((await request(path)).status, 401);
@@ -179,7 +185,7 @@ async function admission(api) {
 	assert.equal((await request('/', null, undefined, { origin: foreign })).status, 403);
 	assert.equal((await request('/api/auth/login', null, { username: 'admin', password: password() })).status, 401);
 	const admin = await login(accounts.admin);
-	await rejectOperations(api, admin, randomUUID(), { status: 403, origin: foreign });
+	await rejectAtAdmission(api, admin, { status: 403, origin: foreign });
 	const redirect = await request('/login', admin);
 	assert.equal(redirect.status, 302);
 	assert.equal(redirect.headers.get('location'), '/');
@@ -223,7 +229,7 @@ async function admission(api) {
 async function withoutAccess(api) {
 	const user = await api.login(accounts.owner);
 	assert.equal((await api.request('/api/session/list', user, {})).status, 503);
-	await rejectOperations(api, user, randomUUID(), { status: 503 });
+	await rejectAtAdmission(api, user, { status: 503 });
 	await deniedSocket(api.socket(user), 503);
 }
 

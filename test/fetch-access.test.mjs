@@ -14,6 +14,7 @@ const encoded = "/api/fileUploads/upload";
 const target = "?sessionId=shared";
 const operations = [[binary, ["POST"]], [markdown, ["GET", "HEAD"]], [zip, ["GET", "HEAD"]]];
 const host = "127.0.0.1:3080";
+const trustedHost = "app.internal:3080";
 const attachment = { "content-type": "application/zip", "content-disposition": "attachment; filename=secret.zip" };
 const receipt = { receiptId: "secret-receipt", file: { bytes: 1 } };
 const args = { agentId: "shared", request: { data: "YQ==", name: "a.txt" } };
@@ -53,7 +54,7 @@ class Reply extends EventEmitter {
 	}
 }
 
-async function fixture(t) {
+async function fixture(t, trustedHosts = []) {
 	const ctx = new Context();
 	const owner = { userId: "owner", roles: ["member"] };
 	const accounts = new Map([["owner", owner], ["reader", { userId: "reader", roles: ["member"] }],
@@ -78,7 +79,7 @@ async function fixture(t) {
 	ctx.provide("webServer", { register(value) { route = value; return () => { route = undefined; }; } });
 	const release = {};
 	for (const [key, provider] of Object.entries(providers)) release[key] = ctx.provide(key, provider);
-	const carrier = ctx.plugin(apply, { trustedHosts: [], maxRequestBodyBytes: 1024 });
+	const carrier = ctx.plugin(apply, { trustedHosts, maxRequestBodyBytes: 1024 });
 	await carrier;
 	t.after(() => carrier.dispose());
 	const connection = ctx.get("connection");
@@ -118,14 +119,14 @@ async function fixture(t) {
 
 const codes = { 400: "bad-request", 401: "unauthenticated", 403: "forbidden", 404: "not-found",
 	415: "unsupported-media-type", 500: "internal", 503: "unavailable" };
-async function refused(response, status, method = "POST", code = codes[status]) {
+async function refused(response, status, method = "POST", code = codes[status], expectedMessage) {
 	assert.equal(response.status, status);
 	assert.equal(response.headers.get("cache-control"), "private, no-store");
 	for (const key of ["content-disposition", "location", "x-native"]) assert.equal(response.headers.get(key), null);
 	assert.doesNotMatch(response.headers.get("content-type") ?? "", /zip|markdown/);
 	if (method === "HEAD") return assert.equal(response.body, null);
 	const body = await response.json();
-	assert.deepEqual(body, { code, message: body.message });
+	assert.deepEqual(body, { code, message: expectedMessage ?? body.message });
 	assert.ok(body.message);
 	assert.doesNotMatch(body.message, /secret|shared|receipt|stack/i);
 }
@@ -135,6 +136,87 @@ function noDispatch(calls) {
 	assert.deepEqual(calls.policy, []);
 	assert.deepEqual(calls.gateway, []);
 }
+
+test("host endpoints refuse every web account before Fetch, RPC policy or interceptors", async t => {
+	const f = await fixture(t, [trustedHost]);
+	const matches = [];
+	t.after(f.connection.rpc.intercept("/api", endpoint => {
+		matches.push(endpoint);
+		return true;
+	}, () => assert.fail("unexpected interceptor dispatch")));
+	const endpoints = [
+		"terminal/environment", "terminal/shells", "terminal/list", "terminal/create", "terminal/rename",
+		"terminal/handBack", "terminal/close", "terminal/unknown", "terminal/", "terminal/nested/verb",
+		"workspaceFiles/read", "workspaceFiles/readBytes", "workspaceFiles/stat", "workspaceFiles/list",
+		"workspaceFiles/search", "workspaceFiles/unknown",
+		"desktopFiles/canOpen", "desktopFiles/applications", "desktopFiles/open", "desktopFiles/unknown",
+		"settings/openSettingsDocument", "session/openWorkspacePath",
+	];
+	const blocked = (response, verb) => refused(response, 403, verb, "forbidden", "Request refused.");
+	for (const id of ["owner", "reader", "admin"]) {
+		const request = { sessionId: id === "admin" ? "admin-home" : "shared" };
+		const body = JSON.stringify({ ...envelope, method: "session/list", payload: { args: { request } } });
+		for (const authority of [host, trustedHost]) {
+			const options = { peer: f.admit(id), headers: { host: authority, cookie: `dsh_session=${id}` } };
+			for (const send of [f.direct, f.mounted]) {
+				for (const endpoint of endpoints) {
+					await blocked(await send(`/api/${endpoint}?method=session/search&sessionId=foreign`, "POST", { ...options, body }));
+				}
+				await blocked(await send("/api/terminal/list", "POST", { ...options, body: "{" }));
+				await blocked(await send("/api/desktopFiles/open", "HEAD", options), "HEAD");
+			}
+		}
+	}
+	for (const channel of ["/api", "/other"]) {
+		const shared = f.connection.createSharedFetchHandler(channel);
+		await blocked(await shared.fetch(new Request(`http://${host}${channel}/terminal/list`)), "GET");
+	}
+
+	// A registered but unreviewed Fetch operation would also refuse, but only after resolving the login.
+	const path = "/api/terminal/list";
+	const verbs = ["GET", "HEAD", "POST"];
+	f.register(path, verbs);
+	for (const send of [f.direct, f.mounted]) {
+		for (const verb of verbs) await blocked(await send(path, verb), verb);
+	}
+	noDispatch(f.calls);
+	assert.deepEqual(f.calls.resolve, []);
+	assert.deepEqual(matches, []);
+
+	assert.equal((await f.direct("/api/terminalOther/list", "POST")).status, 404);
+	assert.deepEqual(matches, ["terminalOther/list"]);
+	noDispatch(f.calls);
+});
+
+test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not body method", async t => {
+	const f = await fixture(t, [trustedHost]);
+	const picker = ["directoryPicker/pick", "directoryPicker/list", "directoryPicker/createDirectory"];
+	const args = { request: { sessionId: "shared" } };
+	const body = JSON.stringify({ ...envelope, method: "terminal/list", payload: { args } });
+	const post = (endpoint, host) => f.mounted(`/api/${endpoint}`, "POST", { headers: { host }, body });
+	for (const endpoint of picker) {
+		const response = await post(endpoint, trustedHost);
+		assert.equal(response.status, 403);
+		assert.equal(await response.text(), "forbidden");
+	}
+	noDispatch(f.calls);
+	assert.deepEqual(f.calls.resolve, []);
+
+	async function allowed(endpoint, authority) {
+		const response = await post(endpoint, authority);
+		assert.equal(response.status, 200);
+		assert.deepEqual((await response.json()).result, { ok: true, value: receipt });
+		assert.deepEqual(f.calls.policy.shift(), { endpoint, args, principal: f.accounts.get("owner") });
+		const invocation = f.calls.gateway.shift();
+		assert.equal(`${invocation.namespace}/${invocation.method}`, endpoint);
+		assert.deepEqual(invocation.args, args);
+		assert.equal(invocation.peer, f.peer);
+	}
+	for (const endpoint of picker) await allowed(endpoint, host);
+	await allowed("terminalOther/list", trustedHost);
+	await allowed("settings/openSettingsDocumentOther", trustedHost);
+	noDispatch(f.calls);
+});
 
 test("exact registrations reject malformed descriptors and cannot shadow encoded uploads", async t => {
 	const { connection } = await fixture(t);
@@ -349,12 +431,17 @@ for (const dispatcher of ["direct", "mounted"]) {
 test("the body limit and GET/HEAD body rejection run before dispatch; unrelated RPCs keep the fallback", async t => {
 	const f = await fixture(t);
 	f.register(zip, ["GET", "HEAD"]);
-	for (const verb of ["GET", "HEAD"]) await refused(await f.mounted(zip + target, verb, { body: "x" }), 400, verb);
+	for (const verb of ["GET", "HEAD"]) {
+		await refused(await f.mounted(zip + target, verb, { body: "x" }), 400, verb);
+		await refused(await f.mounted("/api/terminal/list", verb, { body: "x" }), 400, verb);
+	}
 	for (const verb of ["TRACE", "TRACK", "CONNECT"]) await refused(await f.mounted(zip + target, verb), 403, verb);
 	for (const options of [{ body: Buffer.alloc(1025) }, { headers: { "content-length": "1025" } }]) {
 		assert.equal((await f.mounted(binary + target, "POST", options)).status, 413);
+		assert.equal((await f.mounted("/api/terminal/list", "POST", options)).status, 413);
 	}
 	noDispatch(f.calls);
+	assert.deepEqual(f.calls.resolve, []);
 	await f.release.authDirectory();
 	const sibling = await f.mounted("/api/fileUploads/sibling", "POST", { peer: undefined, body: JSON.stringify({ payload: { args } }) });
 	assert.deepEqual((await sibling.json()).result, { ok: true, value: receipt });

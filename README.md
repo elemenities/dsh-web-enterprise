@@ -17,7 +17,13 @@
 
 登录后可通过 `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false` 下载该会话日志及其引用的附件。原生导出菜单和 `/export` 会请求包含子会话的压缩包，预检返回 403，不会下载。插件不替换这些浏览器操作。
 
-未审核的注册 Fetch 路由对所有人禁用，包括文件预览、变更摘要与差异、相关桌面打开操作、聊天导入和部分插件图片。独立的 WebServer 路由（如 `/open-in-app/*`）、其他 RPC 和主机文件系统不在这项限制的覆盖范围内。
+未审核的注册 Fetch 路由对所有人禁用，包括文件预览、变更摘要与差异、相关桌面打开操作、聊天导入和部分插件图片。
+
+## 网页端的主机访问限制
+
+所有网页账号（包括通过回环地址访问的管理员和会话创建者）都不能使用终端、浏览工作区文件，或在主机的桌面应用中打开文件、目录和设置文档。部分入口仍可见，但操作会被拒绝。
+
+创建群组工作区时，只有 `Host` 为回环地址的请求可以使用目录选择器列出和新建目录，或调用系统原生目录选择器。这项检查不验证客户端的网络地址，也不构成文件系统沙箱。
 
 ## 从本地源码包安装
 
@@ -47,7 +53,7 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 
 ## 工作原理
 
-- `cordis.patch.yml` 禁用原生 `connection`、`authentication-token` 和 `remote-connection`，启用企业连接、本地账号、远程服务、企业 UI 和会话访问控制。
+- `cordis.patch.yml` 禁用原生 `connection`、`authentication-token`、`remote-connection` 和 `ui-open-in-app`，启用企业连接、本地账号、远程服务、企业 UI 和会话访问控制。
 - Host 半边通过 `./host/*` 子路径导出挂载；三个浏览器半边（carrier / remotes / UI）合并为单一客户端包 `lib/client.js`，在页面模块表中注册后按 carrier → remotes → UI 顺序挂载
 - dsh 运行环境提供 `@deepseek-ai/*` 对等依赖；插件另行声明 `ws` 和 `zod` 为直接依赖。
 - `lib/` 预构建产物直接入库，安装时无构建步骤，也不触发 pnpm 的构建脚本白名单
@@ -64,6 +70,8 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 
 Only the current session writer can upload raw or encoded files, copy Markdown or export a ZIP. Group creators must still be members; auditing admins cannot export shared sessions. While signed in, use `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false` for one log and its referenced attachments. The stock menu and `/export` request a tree; their preflight returns 403 without a download. There is no replacement browser action.
 
-Unreviewed registered Fetch routes are blocked for everyone, including file previews, change summaries/diffs, related desktop actions, chat import and some plugin imagery. This does not cover direct WebServer routes such as `/open-in-app/*`, other RPCs or host filesystem access.
+Unreviewed registered Fetch routes are blocked for everyone, including file previews, change summaries/diffs, related desktop actions, chat import and some plugin imagery.
+
+**Web access to the host:** The web profile blocks terminals, workspace file browsing and opening files, folders or settings documents in desktop apps, even for admins and session creators on loopback. Some controls may remain visible but refuse the action. The group workspace picker can still list and create directories or use the native folder chooser when the `Host` header names a loopback address. This checks the header, not the client's network address, and is not a filesystem sandbox.
 
 The commands above install the local package into the `web` profile. Harness supplies `@deepseek-ai/*` peers; `ws` and `zod` are direct dependencies. Set `DSH_BOOTSTRAP_ADMIN_PASSWORD` before first boot, then sign in as `admin` at the printed `/login` URL. Anonymous requests to `/` return 401. For a disposable profile, see [Reproduce acceptance](docs/migration-dsh-0.3.0-rc.1.md#reproduce-acceptance).

@@ -169,7 +169,10 @@ export async function protocol(api, user, inspect, sessionId) {
     uplink.end();
     uplink.item(null);
     uplink.cancel();
-    for (const endpoint of ['terminal/attach', 'session/observeEvent', 'unknown/stream']) {
+    for (const endpoint of [
+      'terminal/watch', 'terminal/retain', 'terminal/attach', 'workspaceFiles/changes',
+      'session/observeEvent', 'unknown/stream',
+    ]) {
       await mux.open(endpoint).denied();
     }
     live.cancel();

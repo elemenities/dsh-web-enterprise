@@ -200,6 +200,10 @@ export async function browser(api, state) {
         const badge = page.locator(`div[title][aria-label$=" ${admin ? '管理员' : '成员'}"]`)
         await badge.getByText(account.username, { exact: true }).waitFor()
         await page.getByText('Failed to load plugins', { exact: true }).waitFor({ state: 'hidden' })
+        check(`${role}: verify authenticated boot modules`)
+        const modules = await page.evaluate(() => window.__DSH_BOOT__.entries.map(row => row.id))
+        assert.ok(modules.includes('@duiba/dsh-web-enterprise'))
+        assert.ok(!modules.includes('@deepseek-ai/dsh-client-ui-open-in-app'))
         if (!ids.length) {
           await add(page).waitFor({ state: 'detached' })
           assert.equal(await add(page).count(), 0)
