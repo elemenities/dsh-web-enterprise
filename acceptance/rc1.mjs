@@ -13,7 +13,7 @@ import { stripVTControlCharacters } from 'node:util';
 import WebSocket from 'ws';
 import { sessions, persisted } from './rc1-sessions.mjs';
 import { triggers } from './rc1-events.mjs';
-import { rejectHostCapabilities, rejectOperations } from './rc1-fetch.mjs';
+import { rejectHostCapabilities, rejectOperations, rejectSettingsAtAdmission } from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
 
 const { ROOT: root, PLUGIN: plugin, CLI: cli, DSH_HOME: home } = process.env;
@@ -55,7 +55,7 @@ function install(diag) {
 	diag(`plugin ${pack.integrity}; lock SHA256 runtime ${digest(join(root, 'runtime/package-lock.json'))}, profile ${digest(join(profile, 'pnpm-lock.yaml'))}`);
 }
 
-async function boot(diag, exercise, patch, { waitForImages = false } = {}) {
+async function boot(diag, exercise, patch, { waitForImages = false, settings } = {}) {
 	const args = [cli, '--profile', 'web'];
 	if (patch) {
 		const path = join(cwd, 'overlay.json');
@@ -63,11 +63,16 @@ async function boot(diag, exercise, patch, { waitForImages = false } = {}) {
 		args.push('--patch', path);
 	}
 	const child = spawn(process.execPath, [...args, '--host', '127.0.0.1', '--port', '0', '--no-open'], {
-		cwd, env: { ...process.env, DSH_BOOTSTRAP_ADMIN_PASSWORD: accounts.admin.password }, stdio: ['ignore', 'pipe', 'pipe'],
+		cwd, stdio: ['ignore', 'pipe', 'pipe'],
+		env: {
+			...process.env, DSH_BOOTSTRAP_ADMIN_PASSWORD: accounts.admin.password,
+			...(settings && { [settings.present]: settings.marker }),
+		},
 	});
 	const ready = Promise.withResolvers();
 	let webOrigin;
 	let imagesReady = !waitForImages;
+	let settingsReady = !settings;
 	let failure;
 	const fail = message => {
 		failure ??= new Error(message);
@@ -78,14 +83,18 @@ async function boot(diag, exercise, patch, { waitForImages = false } = {}) {
 			const line = stripVTControlCharacters(raw);
 			if (/(enterprise|auth-local|session-access).*(failed|pending|inactive|did not activate)/i.test(line)) fail('enterprise activation failed');
 			if (line === 'rc1: image seeds failed') return fail('image fixture setup failed');
-			if (line === 'rc1: image seeds ready') {
+			if (line === 'rc1: settings fixture failed') return fail('settings fixture setup failed');
+			if (line === 'rc1: settings fixture ready') {
+				if (input !== child.stdout || settingsReady) return fail('unexpected settings readiness signal');
+				settingsReady = true;
+			} else if (line === 'rc1: image seeds ready') {
 				if (input !== child.stdout || imagesReady) return fail('unexpected image readiness signal');
 				imagesReady = true;
 			} else if (/^dsh web: /.test(line)) {
 				if (input !== child.stdout || webOrigin || !/^dsh web: http:\/\/127\.0\.0\.1:\d+\/login$/.test(line)) return fail('invalid or duplicate web entry');
 				webOrigin = new URL(line.slice(9)).origin;
 			} else return;
-			if (webOrigin && imagesReady) ready.resolve(webOrigin);
+			if (webOrigin && imagesReady && settingsReady) ready.resolve(webOrigin);
 		});
 	}
 	let stopping = false;
@@ -174,6 +183,7 @@ async function rejectAtAdmission(api, user, admission) {
 	const sessionId = randomUUID();
 	await rejectOperations(api, user, sessionId, admission);
 	await rejectHostCapabilities(api, user, sessionId, api.root, admission);
+	await rejectSettingsAtAdmission(api, user, admission);
 }
 
 async function admission(api) {
@@ -250,14 +260,22 @@ test('packed rc.1 web profile', async t => {
 		personal: marker(), group: marker(), reader: { id: randomUUID() }, outsider: { id: randomUUID() }, admin: { id: randomUUID() },
 		triggers: triggers(),
 	};
+	const hex = () => randomBytes(16).toString('hex');
+	const settings = {
+		label: hex(), token: hex(), marker: hex(), present: `M9_PRESENT_${hex()}`, absent: `M9_ABSENT_${hex()}`,
+	};
 	let state;
-	await boot(diag, async api => { state = await sessions(api, markers); }, [
+	await boot(diag, async api => { state = await sessions(api, markers, settings); }, [
 		{ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
-		{ insert: [{ id: 'm3-search', name: new URL('./rc1-search.mjs', import.meta.url).href, config: markers }] },
-	], { waitForImages: true });
+		{ insert: [
+			{ id: 'm3-search', name: new URL('./rc1-search.mjs', import.meta.url).href, config: markers },
+			{ id: 'm9-settings', name: new URL('./rc1-settings-fixture.mjs', import.meta.url).href,
+				config: { label: settings.label, token: settings.token } },
+		] },
+	], { waitForImages: true, settings });
 	await boot(diag, async api => {
-		await persisted(api, state);
-		diag('Restart without fixtures: persisted projections and mixed library passed');
+		await persisted(api, state, settings.present);
+		diag('Restart without fixtures: persisted projections, mixed library and clean settings passed');
 		await browser(api, state);
 	});
 });

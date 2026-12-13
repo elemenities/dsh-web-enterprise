@@ -202,6 +202,8 @@ index-read projection is unchanged.
   queue changes and cancellation.
 - **M8 — Session image reads.** Require current read access and an exact
   image reference in the named session's history.
+- **M9 — Read-only web configuration.** Keep settings, credential status
+  and model discovery available without granting deployment writes.
 
 ## M3 results
 
@@ -275,7 +277,7 @@ cd "$ROOT/runtime/check"
 node --test --test-reporter=spec test/{admission,auth-smoke,smoke,stream-access,fetch-access}.test.mjs
 node --test --test-reporter=spec acceptance/rc1.mjs
 RUN
-printf 'Screenshots: %s/{admin,picker,reader,revoked-reader}.png\n' "$ROOT"
+printf 'Screenshots: %s/{admin,picker,reader,revoked-reader,settings}.png\n' "$ROOT"
 read -r -p 'Press Enter to delete the scratch tree. '
 )
 ```
@@ -362,7 +364,24 @@ Responses are private and not cacheable. Revocation interrupts delivery,
 not work already dispatched or bytes already received. Upload and export
 permissions are unchanged.
 
-Other unary and direct HTTP routes, settings and credential changes, and
-host filesystem permissions need separate review. Non-root deployments
+## M9 web configuration contract
+
+Use POST without a query on `/api/settings/describe`,
+`/api/credentials/describe` and `/api/models/catalog`. Honor `writable:false`
+and `hasDocument:false`. Send up to 64 names in `refs` per credential
+lookup; each entry reports only `configured` and `writable:false`. Invalid
+names return a correlated `gateway/bad-request` error inside HTTP 200.
+Ask the host operator to change shared settings, credentials and the default
+model. Web writes return HTTP 403, including for enterprise administrators.
+Changing a session's model still follows the writer rule.
+
+The rc.1 Preview Notice's **Continue** action returns the acknowledged
+`ui-settings-general` row without changing its revision. On `settings/conflict`,
+refresh the settings before retrying. Acknowledgement is shared across the
+account's live tabs and resets on sign-out, revocation or restart. It does
+not change another user's notice or persist a deployment preference.
+
+Other unary and direct HTTP routes and host filesystem permissions
+need separate review. Non-root deployments
 and a broader client transport migration were not tested. The missing
 `.agents/` specifications remain unavailable.

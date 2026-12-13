@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 const binary = '/api/session/uploadFileBinary';
 const encoded = 'fileUploads/upload';
@@ -204,6 +205,199 @@ export async function rejectHostCapabilities(api, user, sessionId, path, admissi
       checkDenial(response.body, 'forbidden');
     }
   }
+}
+
+export async function rejectSettingsAtAdmission(api, user, admission) {
+  const headers = admission.origin ? { origin: admission.origin } : undefined;
+  for (const [method, args] of [
+    ['settings/describe', {}],
+    ['settings/update', { ns: 'm9-settings', patch: { label: 'blocked' } }],
+  ]) {
+    const response = await api.request(`/api/${method}`, user, {
+      type: 'client-request', rpcId: randomUUID(), method, payload: { args },
+    }, headers);
+    await refused(response, 'POST', admission);
+  }
+}
+
+const general = 'ui-settings-general';
+const version = '2026-09-28.1';
+
+export function noticeArgs(expectedRevision) {
+  return { ns: general, ops: [{ op: 'set', path: ['welcomeNoticeVersion'], value: version }], expectedRevision };
+}
+
+export function noticeNamespace(description, acknowledged) {
+  assert.ok(description.writable === false && description.hasDocument === false, 'expected read-only web settings');
+  const matches = description.namespaces.filter(row => row.ns === general);
+  assert.equal(matches.length, 1, 'expected the onboarding namespace');
+  const [row] = matches;
+  assert.ok(Number.isSafeInteger(row.revision) && row.revision >= 0, 'missing namespace revision');
+  assert.ok(acknowledged ? row.value.welcomeNoticeVersion === version : !Object.hasOwn(row.value, 'welcomeNoticeVersion'),
+    'unexpected effective notice');
+  for (const layer of [row.base, row.user]) {
+    assert.ok(layer === undefined || !Object.hasOwn(layer, 'welcomeNoticeVersion'), 'deployment notice leaked into a layer');
+  }
+  return row;
+}
+
+// rc.1 rebuilds volatile forms on every describe. Compare the complete schema
+// graph with local node numbers instead of Schemastery's process-wide UIDs.
+function comparableRow(row) {
+  const { uid, refs } = row.schema;
+  const ids = new Map();
+  function index(id) {
+    assert.ok(Number.isSafeInteger(id) && Object.hasOwn(refs, id), 'missing schema reference');
+    if (!ids.has(id)) ids.set(id, ids.size);
+    return ids.get(id);
+  }
+  index(uid);
+  const nodes = [];
+  for (const id of ids.keys()) {
+    const node = { ...refs[id] };
+    for (const key of ['inner', 'sKey']) if (key in node) node[key] = index(node[key]);
+    if (node.list) node.list = node.list.map(index);
+    if (node.dict) node.dict = Object.fromEntries(Object.entries(node.dict).map(([key, ref]) => [key, index(ref)]));
+    nodes.push(node);
+  }
+  assert.equal(nodes.length, Object.keys(refs).length, 'unreachable schema reference');
+  return { ...row, schema: nodes };
+}
+
+function comparableDescription(view) {
+  return { ...view, namespaces: view.namespaces.map(comparableRow) };
+}
+
+export function checkNoticeResult(row, before) {
+  const expected = { ...before, value: { ...before.value, welcomeNoticeVersion: version } };
+  assert.ok(isDeepStrictEqual(comparableRow(row), comparableRow(expected)),
+    'Continue must return only the acknowledged namespace without changing its revision');
+}
+
+async function configuration(api, user, method, args = {}, { error, secret } = {}) {
+  const response = await api.call(user, method, args);
+  checkResponse(response, 200);
+  if (secret) assert.ok(!JSON.stringify(response.body).includes(secret), 'secret exposed in configuration response');
+  const { result } = response.body;
+  if (error) {
+    assert.ok(isDeepStrictEqual(result, { ok: false, error }), 'unexpected configuration error');
+    return;
+  }
+  assert.ok(result?.ok === true, `${method}: expected successful configuration read or notice`);
+  return result.value;
+}
+
+async function describe(api, user, settings) {
+  const description = await configuration(api, user, 'settings/describe', {}, { secret: settings.token });
+  const rows = description.namespaces.filter(row => row.ns === 'm9-settings');
+  assert.ok(rows.length === 1 && rows[0].value.label === settings.label, 'live settings overlay missing');
+  const [row] = rows;
+  assert.ok(row.secrets.some(entry => isDeepStrictEqual(entry, { path: ['token'], set: true })), 'missing secret metadata');
+  for (const layer of [row.value, row.base, row.user]) {
+    assert.ok(layer === undefined || !Object.hasOwn(layer, 'token'), 'secret field in settings layer');
+  }
+  return description;
+}
+
+async function credentials(api, user, refs, settings) {
+  const actual = await configuration(api, user, 'credentials/describe', { refs }, { secret: settings?.marker });
+  const expected = Object.fromEntries(refs.map(ref => [ref, { configured: ref === settings?.present, writable: false }]));
+  assert.ok(isDeepStrictEqual(actual, expected), 'unexpected credential projection');
+}
+
+async function catalog(api, user) {
+  const value = await configuration(api, user, 'models/catalog');
+  assert.ok(typeof value.default.provider === 'string' && typeof value.default.model === 'string'
+    && Array.isArray(value.routableProviders) && value.routableProviders.every(id => typeof id === 'string')
+    && Array.isArray(value.groups) && value.groups.every(group => typeof group.id === 'string'
+      && typeof group.name === 'string' && Array.isArray(group.models))
+    && Array.isArray(value.failures) && value.failures.every(row => typeof row.id === 'string'
+      && typeof row.name === 'string' && row.message === 'Provider unavailable.'), 'invalid model catalog');
+  return value.default;
+}
+
+async function deploymentFiles() {
+  const files = ['cordis.patch.yml', 'profiles/web/cordis.patch.yml', '.credentials.yaml'];
+  return Promise.all(files.map(async path => {
+    try {
+      return sha256(await readFile(join(process.env.DSH_HOME, path)));
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }));
+}
+
+async function rejectSettingsWrites(api, user, ref, namespace, notice) {
+  const ns = namespace.ns;
+  const label = 'blocked';
+  const edit = { op: 'set', path: ['label'], value: label };
+  const exact = noticeArgs(notice.revision);
+  for (const [method, args] of [
+    ['settings/update', { ns, patch: { label } }],
+    ['settings/replace', { ns, section: { label } }],
+    ['settings/mutate', { ns, ops: [edit], expectedRevision: namespace.revision }],
+    ['credentials/set', { ref, value: 'blocked' }],
+    ['credentials/unset', { ref }],
+    ['models/initializeDefaultModel', {}],
+    ['settings/mutate', { ...exact, ops: [...exact.ops, edit] }],
+    ['settings/mutate', { ...exact, ops: [{ ...exact.ops[0], value: 'wrong-version' }] }],
+  ]) {
+    const response = await api.call(user, method, args);
+    checkResponse(response, 403);
+    checkDenial(response.body, 'forbidden');
+  }
+}
+
+export async function checkWebSettings(api, users, settings) {
+  const { owner, reader } = users;
+  const files = await deploymentFiles();
+  const initialDefault = await catalog(api, owner);
+  for (const user of Object.values(users)) {
+    const description = await describe(api, user, settings);
+    const notice = noticeNamespace(description, false);
+    await credentials(api, user, [settings.present, settings.absent], settings);
+    if (user !== owner) assert.ok(isDeepStrictEqual(await catalog(api, user), initialDefault), 'different deployment default');
+    await rejectSettingsWrites(api, user, settings.absent, description.namespaces.find(row => row.ns === 'm9-settings'), notice);
+  }
+
+  const batch = Array.from({ length: 64 }, (_, i) => i === 0 ? settings.present : `${settings.absent}_${i}`);
+  await credentials(api, owner, batch, settings);
+  for (const refs of [[...batch, settings.absent], ['invalid-name']]) {
+    await configuration(api, owner, 'credentials/describe', { refs }, {
+      error: { code: 'gateway/bad-request', message: 'Invalid request.', details: {} }, secret: settings.marker,
+    });
+  }
+
+  const before = await describe(api, owner, settings);
+  const notice = noticeNamespace(before, false);
+  const actual = notice.revision;
+  const expected = actual + 1;
+  await configuration(api, owner, 'settings/mutate', noticeArgs(expected), {
+    error: { code: 'settings/conflict', message: 'Settings changed. Please try again.', details: { ns: general, expected, actual } },
+  });
+  const after = await describe(api, owner, settings);
+  assert.ok(isDeepStrictEqual(comparableDescription(after), comparableDescription(before)), 'conflict changed settings');
+  const accepted = await configuration(api, owner, 'settings/mutate', noticeArgs(actual));
+  checkNoticeResult(accepted, notice);
+  const reread = noticeNamespace(await describe(api, owner, settings), true);
+  assert.ok(isDeepStrictEqual(comparableRow(reread), comparableRow(accepted)), 'notice lost on reread');
+  const other = noticeNamespace(await describe(api, reader, settings), false);
+  assert.ok(isDeepStrictEqual(comparableRow(other), comparableRow(notice)), 'notice crossed accounts');
+
+  assert.ok(isDeepStrictEqual(await catalog(api, owner), initialDefault), 'deployment model changed');
+  assert.ok(isDeepStrictEqual(await deploymentFiles(), files), 'deployment files changed');
+  assert.equal((await stat(join(api.root, 'm9-read-seen'))).mode & 0o777, 0o600);
+  await assert.rejects(stat(join(api.root, 'm9-write-seen')), { code: 'ENOENT' });
+  api.diag('Read-only web settings: live controllers, four roles, credential limits, local notice and unchanged deployment passed');
+}
+
+export async function checkColdSettings(api, owner, priorRef) {
+  const description = await configuration(api, owner, 'settings/describe');
+  assert.ok(!description.namespaces.some(row => row.ns === 'm9-settings'), 'settings fixture survived restart');
+  noticeNamespace(description, false);
+  await credentials(api, owner, [priorRef]);
+  await catalog(api, owner);
 }
 
 async function rejectSubstitutions(api, user, sessionId, foreign) {

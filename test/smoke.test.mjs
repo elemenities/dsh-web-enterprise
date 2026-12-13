@@ -1,6 +1,8 @@
 // test/smoke.test.mjs
 import { test } from "node:test";
 import assert from "node:assert";
+import { once } from "node:events";
+import { createServer } from "node:http";
 
 async function carrierModule(t) {
 	try {
@@ -89,7 +91,7 @@ test("client bundle loads and registers 4 modules", async () => {
 	]);
 });
 
-test("connection handle satisfies the runtime contract", async () => {
+async function connectionHandle() {
 	globalThis.window = globalThis;
 	// Reuse the module map from the prior test in the same process; the bundle
 	// is already registered.
@@ -104,8 +106,11 @@ test("connection handle satisfies the runtime contract", async () => {
 	};
 	const mod = globalThis.__loaded.get("@duiba/dsh-client-connection-enterprise").factory(() => ({}));
 	mod.apply(ctx);
-	const handle = ctx.get("connection");
+	return ctx.get("connection");
+}
 
+test("connection handle satisfies the runtime contract", async () => {
+	const handle = await connectionHandle();
 	assert.strictEqual(handle.interactions, "none", "no location → interactions none (test env has no location)");
 	assert.strictEqual(typeof handle.generation?.getSnapshot, "function");
 	assert.strictEqual(typeof handle.state?.getSnapshot, "function");
@@ -141,6 +146,48 @@ test("connection handle satisfies the runtime contract", async () => {
 	assert.ok(handle.generation.getSnapshot() !== void 0, "generation snapshot must be published on connect");
 	loop.stop();
 	unregister();
+});
+
+test("browser RPC preserves correlated rc.1 configuration errors and rejects invalid responses", async () => {
+	const { rpc } = await connectionHandle();
+	const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+	const conflict = {
+		code: "settings/conflict", message: "Settings changed. Please try again.",
+		details: { ns: "ui-settings-general", expected: 2, actual: 1 },
+	};
+	const args = {
+		ns: conflict.details.ns, expectedRevision: 2,
+		ops: [{ op: "set", path: ["welcomeNoticeVersion"], value: "2026-09-28.1" }],
+	};
+	let error = conflict, wrongId = false;
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const { rpcId } = JSON.parse(body);
+		res.setHeader("content-type", "application/json");
+		res.end(JSON.stringify({ type: "server-response", rpcId: wrongId ? "unrelated" : rpcId, result: { ok: false, error } }));
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	try {
+		globalThis.location = { origin: `http://127.0.0.1:${server.address().port}` };
+		const mutate = () => rpc.call("/api", "settings/mutate", { args });
+		assert.deepStrictEqual(await mutate(), { ok: false, error: conflict });
+		error = { ...conflict, details: { ...conflict.details, actual: "1" } };
+		await assert.rejects(mutate, err => Array.isArray(err.issues));
+		error = conflict;
+		wrongId = true;
+		await assert.rejects(mutate, /rpcId mismatch/);
+		wrongId = false;
+		error = { code: "gateway/bad-request", message: "Invalid request.", details: {} };
+		assert.deepStrictEqual(await rpc.call("/api", "credentials/describe", { args: { refs: ["invalid name"] } }), { ok: false, error });
+		error = { code: "gateway/internal", message: "Request refused.", details: {} };
+		assert.deepStrictEqual(await rpc.call("/api", "models/catalog", { args: {} }), { ok: false, error });
+	} finally {
+		if (location) Object.defineProperty(globalThis, "location", location);
+		else delete globalThis.location;
+		await new Promise(resolve => server.close(resolve));
+	}
 });
 
 test("enterprise icons are exported by the rc.1 browser primitives", async (t) => {

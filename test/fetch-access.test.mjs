@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { Context } from "@deepseek-ai/cordis";
+import { Context, symbols } from "@deepseek-ai/cordis";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { AuthService, currentPrincipal, withPrincipal } from "../lib/core/auth.js";
 import { apply } from "../lib/host/connection-enterprise.js";
@@ -60,7 +60,7 @@ async function fixture(t, trustedHosts = []) {
 	const accounts = new Map([["owner", owner], ["reader", { userId: "reader", roles: ["member"] }],
 		["admin", { userId: "admin", roles: ["admin"] }]]);
 	const grants = new Map([["shared", "owner"], ["admin-home", "admin"]]);
-	const calls = { resolve: [], policy: [], native: [], gateway: [] };
+	const calls = { resolve: [], policy: [], native: [], gateway: [], matches: [], lookups: [] };
 	const auth = new AuthService(new Context());
 	auth.registerPolicy((endpoint, args, principal) => { calls.policy.push({ endpoint, args, principal }); });
 	const providers = {
@@ -83,7 +83,10 @@ async function fixture(t, trustedHosts = []) {
 	await carrier;
 	t.after(() => carrier.dispose());
 	const connection = ctx.get("connection");
-	const admit = id => connection.peerForPrincipal(accounts.get(id), connection.generationOf(id));
+	function admit(token) {
+		const principal = accounts.get(token);
+		return connection.peerForPrincipal(principal, connection.generationOf(principal.userId));
+	}
 	const peer = admit("owner");
 	const shared = connection.createSharedFetchHandler("/api");
 	function register(path, methods, handler = () => new Response("secret-native")) {
@@ -114,7 +117,24 @@ async function fixture(t, trustedHosts = []) {
 			body: JSON.stringify(payload), ...options, headers: { "content-type": "application/json", ...options.headers },
 		});
 	}
-	return { ctx, connection, register, accounts, grants, auth, providers, release, calls, admit, peer, mounted, direct, upload };
+	function watchRoutes() {
+		const service = connection[symbols.original] ?? connection;
+		const lookup = service.fetchRoute;
+		t.mock.method(service, "fetchRoute", function (path) {
+			calls.lookups.push(path);
+			return lookup.call(this, path);
+		});
+		t.after(connection.rpc.intercept("/api", endpoint => {
+			calls.matches.push(endpoint);
+			return true;
+		}, () => assert.fail("unexpected interceptor dispatch")));
+	}
+	async function replace(key) {
+		await release[key]();
+		ctx.provide(key, { ...providers[key] });
+	}
+	return { ctx, connection, register, accounts, grants, auth, providers, release, calls, admit, peer, mounted, direct, upload,
+		watchRoutes, replace };
 }
 
 const codes = { 400: "bad-request", 401: "unauthenticated", 403: "forbidden", 404: "not-found",
@@ -126,33 +146,49 @@ async function refused(response, status, method = "POST", code = codes[status], 
 	assert.doesNotMatch(response.headers.get("content-type") ?? "", /zip|markdown/);
 	if (method === "HEAD") return assert.equal(response.body, null);
 	const body = await response.json();
+	if (code === "forbidden") expectedMessage ??= "Request refused.";
 	assert.deepEqual(body, { code, message: expectedMessage ?? body.message });
 	assert.ok(body.message);
 	assert.doesNotMatch(body.message, /secret|shared|receipt|stack/i);
 }
 
-function noDispatch(calls) {
+function noRouting(calls) {
+	assert.deepEqual(calls.lookups, []);
+	assert.deepEqual(calls.matches, []);
 	assert.deepEqual(calls.native, []);
+}
+
+function noDispatch(calls) {
+	noRouting(calls);
 	assert.deepEqual(calls.policy, []);
 	assert.deepEqual(calls.gateway, []);
 }
 
+const describe = "settings/describe", credentials = "credentials/describe", catalog = "models/catalog";
+const mutate = "settings/mutate", notice = "ui-settings-general", version = "2026-09-28.1";
+const reviewed = [describe, credentials, catalog, mutate];
+const noticeOp = { op: "set", path: ["welcomeNoticeVersion"], value: version };
+const noticeArgs = { ns: notice, ops: [noticeOp], expectedRevision: 7 };
+const settingsWire = (method, args) => ({ type: "client-request", rpcId: "m9", method, payload: { args } });
+
 test("host endpoints refuse every web account before Fetch, RPC policy or interceptors", async t => {
 	const f = await fixture(t, [trustedHost]);
-	const matches = [];
-	t.after(f.connection.rpc.intercept("/api", endpoint => {
-		matches.push(endpoint);
-		return true;
-	}, () => assert.fail("unexpected interceptor dispatch")));
+	f.watchRoutes();
 	const endpoints = [
 		"terminal/environment", "terminal/shells", "terminal/list", "terminal/create", "terminal/rename",
 		"terminal/handBack", "terminal/close", "terminal/unknown", "terminal/", "terminal/nested/verb",
 		"workspaceFiles/read", "workspaceFiles/readBytes", "workspaceFiles/stat", "workspaceFiles/list",
 		"workspaceFiles/search", "workspaceFiles/unknown",
 		"desktopFiles/canOpen", "desktopFiles/applications", "desktopFiles/open", "desktopFiles/unknown",
-		"settings/openSettingsDocument", "session/openWorkspacePath",
+		"session/openWorkspacePath", "settings/openSettingsDocument", "settings/openSettingsDocumentOther",
+		"settings/update", "settings/replace", "credentials/set", "credentials/unset", "models/initializeDefaultModel",
+		...["settings", "credentials", "models"].flatMap(ns => [`${ns}/`, `${ns}/unknown`, `${ns}/nested/verb`]),
 	];
-	const blocked = (response, verb) => refused(response, 403, verb, "forbidden", "Request refused.");
+	const blocked = (response, verb) => refused(response, 403, verb);
+	const verbs = ["GET", "HEAD", "POST"];
+	for (const endpoint of ["settings/update", "credentials/set", "models/initializeDefaultModel", ...reviewed]) {
+		f.register(`/api/${endpoint}`, verbs);
+	}
 	for (const id of ["owner", "reader", "admin"]) {
 		const request = { sessionId: id === "admin" ? "admin-home" : "shared" };
 		const body = JSON.stringify({ ...envelope, method: "session/list", payload: { args: { request } } });
@@ -160,7 +196,16 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 			const options = { peer: f.admit(id), headers: { host: authority, cookie: `dsh_session=${id}` } };
 			for (const send of [f.direct, f.mounted]) {
 				for (const endpoint of endpoints) {
+					await blocked(await send(`/api/${endpoint}`, "POST", { ...options, body }));
 					await blocked(await send(`/api/${endpoint}?method=session/search&sessionId=foreign`, "POST", { ...options, body }));
+				}
+				for (const endpoint of reviewed) {
+					const path = `/api/${endpoint}`;
+					for (const verb of ["GET", "HEAD", "PUT", "DELETE"]) await blocked(await send(path, verb, options), verb);
+					const args = endpoint === mutate ? noticeArgs : endpoint === credentials ? { refs: [] } : {};
+					const post = { ...options, body: JSON.stringify(settingsWire(endpoint, args)) };
+					for (const query of ["?", "?method=settings/describe"]) await blocked(await send(path + query, "POST", post));
+					if (send === f.direct) await blocked(await send(path, "POST", post));
 				}
 				await blocked(await send("/api/terminal/list", "POST", { ...options, body: "{" }));
 				await blocked(await send("/api/desktopFiles/open", "HEAD", options), "HEAD");
@@ -170,21 +215,26 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 	for (const channel of ["/api", "/other"]) {
 		const shared = f.connection.createSharedFetchHandler(channel);
 		await blocked(await shared.fetch(new Request(`http://${host}${channel}/terminal/list`)), "GET");
+		for (const endpoint of [...reviewed, "settings/update", "credentials/set", "models/initializeDefaultModel"]) {
+			const body = JSON.stringify(settingsWire(endpoint, endpoint === mutate ? noticeArgs : {}));
+			await blocked(await shared.fetch(new Request(`http://${host}${channel}/${endpoint}`, {
+				method: "POST", headers: { cookie: "dsh_session=owner" }, body,
+			}), f.peer));
+		}
 	}
 
 	// A registered but unreviewed Fetch operation would also refuse, but only after resolving the login.
 	const path = "/api/terminal/list";
-	const verbs = ["GET", "HEAD", "POST"];
 	f.register(path, verbs);
 	for (const send of [f.direct, f.mounted]) {
 		for (const verb of verbs) await blocked(await send(path, verb), verb);
 	}
 	noDispatch(f.calls);
 	assert.deepEqual(f.calls.resolve, []);
-	assert.deepEqual(matches, []);
 
 	assert.equal((await f.direct("/api/terminalOther/list", "POST")).status, 404);
-	assert.deepEqual(matches, ["terminalOther/list"]);
+	assert.deepEqual(f.calls.lookups.splice(0), ["/api/terminalOther/list"]);
+	assert.deepEqual(f.calls.matches.splice(0), ["terminalOther/list"]);
 	noDispatch(f.calls);
 });
 
@@ -214,8 +264,376 @@ test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not
 	}
 	for (const endpoint of picker) await allowed(endpoint, host);
 	await allowed("terminalOther/list", trustedHost);
-	await allowed("settings/openSettingsDocumentOther", trustedHost);
+	await allowed("settingsOther/openSettingsDocument", trustedHost);
 	noDispatch(f.calls);
+});
+
+// These are already redacted native outputs. The web projection must not edit
+// them, even when a different Peer has acknowledged the same notice.
+function frozen(value) {
+	if (value && typeof value === "object") {
+		for (const item of Object.values(value)) frozen(item);
+		Object.freeze(value);
+	}
+	return value;
+}
+
+const otherRow = frozen({ ns: "fixture", revision: 4, value: { label: "visible" }, secrets: [{ path: ["token"], set: true }] });
+const webRow = { ns: notice, revision: 7, schema: { type: "object" }, secrets: [],
+	value: { locale: "en" }, base: { locale: "zh" }, user: { locale: "en" } };
+const acknowledgedRow = { ...webRow, value: { ...webRow.value, welcomeNoticeVersion: version } };
+const nativeRow = frozen({ ...acknowledgedRow, base: { ...webRow.base, welcomeNoticeVersion: "old" },
+	user: { ...webRow.user, welcomeNoticeVersion: version } });
+const nativeDescription = frozen({ writable: true, hasDocument: true, namespaces: [otherRow, nativeRow], path: "secret-path" });
+const webDescription = (row = webRow) => ({ writable: false, hasDocument: false, namespaces: [otherRow, row] });
+const nativeCredentials = frozen({
+	["__proto__"]: { configured: true, writable: true, source: "file", masked: "secret-preview" },
+	constructor: { configured: false, writable: true },
+});
+const nativeCatalog = frozen({
+	default: { provider: "local", model: "fixture", reasoningEffort: "low" }, routableProviders: ["local"],
+	groups: [{ id: "local", name: "Local", models: [{ id: "fixture", name: "Fixture" }] }],
+	failures: [{ id: "other", name: "Other", message: "secret diagnostic", cause: "secret stack" }],
+});
+
+async function settingsFixture(t) {
+	const f = await fixture(t, [trustedHost]);
+	f.watchRoutes();
+	for (const path of reviewed) f.register(`/api/${path}`, ["POST"]);
+	const native = { [describe]: nativeDescription, [credentials]: nativeCredentials, [catalog]: nativeCatalog };
+	const hooks = {};
+	f.providers.typertGateway.invoke = async invocation => {
+		f.calls.gateway.push({ ...invocation, principal: currentPrincipal() });
+		if (hooks.invoke) await hooks.invoke();
+		if (hooks.failure) throw hooks.failure;
+		return native[`${invocation.namespace}/${invocation.method}`];
+	};
+	function post(endpoint, args = {}, { user = "owner", wire = settingsWire(endpoint, args), headers, ...options } = {}) {
+		return f.mounted(`/api/${endpoint}`, "POST", {
+			peer: f.admit(user), body: JSON.stringify(wire), ...options,
+			headers: { "content-type": "application/json", cookie: `dsh_session=${user}`, ...headers },
+		});
+	}
+	t.after(() => {
+		noRouting(f.calls);
+		for (const call of f.calls.gateway) assert.ok([describe, credentials, catalog].includes(`${call.namespace}/${call.method}`),
+			"configuration writes must never reach the gateway");
+	});
+	return { ...f, native, hooks, post };
+}
+
+async function settingsResult(response, result, rpcId = "m9") {
+	assert.equal(response.status, 200);
+	assert.equal(response.headers.get("cache-control"), "private, no-store");
+	const body = await response.json();
+	if (rpcId === null) assert.ok(typeof body.rpcId === "string" && body.rpcId.length > 0);
+	assert.deepEqual(body, { type: "server-response", rpcId: rpcId ?? body.rpcId, result });
+}
+
+function settingsSuccess(response, value, rpcId) {
+	return settingsResult(response, { ok: true, value }, rpcId);
+}
+
+test("mounted discovery projects native reads under the live login, not Fetch, body method or session authority", async t => {
+	const f = await settingsFixture(t);
+	await f.release.authDirectory();
+	f.grants.clear();
+	const configured = { ["__proto__"]: { configured: true, writable: false }, constructor: { configured: false, writable: false } };
+	const models = { ...nativeCatalog, failures: [{ id: "other", name: "Other", message: "Provider unavailable." }] };
+	for (const [endpoint, args, expected] of [
+		[describe, {}, webDescription()], [credentials, { refs: Object.keys(configured) }, configured], [catalog, {}, models],
+	]) {
+		for (const user of ["owner", "reader", "admin"]) {
+			const direct = user === "reader";
+			const headers = { host: user === "owner" ? host : trustedHost };
+			const wire = direct ? args : { ...settingsWire("credentials/set", args), rpcId: `${user}-${endpoint}` };
+			await settingsSuccess(await f.post(endpoint, args, { wire, user, headers }), expected, direct ? null : wire.rpcId);
+			assert.deepEqual(f.calls.resolve.splice(0), [user]);
+			const policy = f.calls.policy.shift();
+			assert.deepEqual(policy, { endpoint, args, principal: f.accounts.get(user) });
+			const call = f.calls.gateway.shift();
+			assert.equal(`${call.namespace}/${call.method}`, endpoint);
+			assert.equal(call.args, policy.args);
+			assert.equal(call.principal, policy.principal);
+			assert.equal(call.peer, f.admit(user));
+			assert.equal(call.signal.aborted, false);
+			noDispatch(f.calls);
+		}
+	}
+	f.native[credentials] = Object.create({ inherited: { configured: true } });
+	await settingsSuccess(await f.post(credentials, { refs: [] }), {});
+	await settingsSuccess(await f.post(catalog, {}, { peer: undefined }), models);
+	assert.equal(f.calls.gateway.at(-1).peer, f.peer);
+});
+
+test("configuration requests require the current admitted Peer and a usable gateway before policy", async t => {
+	const f = await settingsFixture(t);
+	for (const endpoint of reviewed) {
+		const post = options => f.post(endpoint, endpoint === mutate ? noticeArgs : {}, options);
+		for (const cookie of ["", "dsh_session=missing"]) await refused(await post({ headers: { cookie } }), 401);
+		for (const peer of [f.connection.browserPeer, f.admit("reader")]) await refused(await post({ peer }), 401);
+		await refused(await post({ body: "{" }), endpoint === mutate ? 403 : 400);
+		assert.equal((await post({ body: "x".repeat(1025) })).status, 413);
+	}
+	f.connection.disposePeerFor("owner");
+	await refused(await f.post(describe, {}, { peer: f.peer }), 401);
+	delete f.providers.typertGateway.invoke;
+	await refused(await f.post(describe), 503);
+	await f.release.typertGateway();
+	await refused(await f.post(mutate, noticeArgs), 503);
+	noDispatch(f.calls);
+});
+
+test("native configuration failures are correlated and opaque; unknown failures are unavailable", async t => {
+	const f = await settingsFixture(t);
+	for (const code of ["gateway/bad-request", "gateway/input-invalid", "gateway/arguments-invalid", "gateway/internal"]) {
+		f.hooks.failure = new RemoteError(code, "secret native message", { cause: "secret" });
+		const error = code === "gateway/internal" ? { code, message: "Request refused.", details: {} }
+			: { code: "gateway/bad-request", message: "Invalid request.", details: {} };
+		const args = { refs: ["invalid name"] };
+		await settingsResult(await f.post(credentials, args), { ok: false, error });
+		assert.deepEqual(f.calls.gateway.at(-1).args, args);
+	}
+	for (const failure of [new RemoteError("settings/rejected", "secret", { ns: notice }),
+		Object.assign(new Error("secret"), { code: "gateway/bad-request" }), new Error("secret")]) {
+		f.hooks.failure = failure;
+		await refused(await f.post(catalog), 503);
+		await refused(await f.post(mutate, noticeArgs), 503);
+	}
+	delete f.hooks.failure;
+	await settingsSuccess(await f.post(describe), webDescription());
+});
+
+test("invalid native configuration cannot bypass projection or acknowledge a notice", async t => {
+	const f = await settingsFixture(t);
+	for (const value of [null, [], { valid: { configured: false }, another: null }, { ref: { configured: 1 } }, { ref: {} }]) {
+		f.native[credentials] = value;
+		await refused(await f.post(credentials), 503);
+	}
+	for (const patch of [{ default: null }, { default: { provider: "fixture", model: 1 } }, { default: { model: "fixture" } },
+		{ groups: {} }, { routableProviders: null }, { failures: {} }, { failures: [null] }, { failures: [{ id: "a" }] }]) {
+		f.native[catalog] = { ...nativeCatalog, ...patch };
+		await refused(await f.post(catalog), 503);
+	}
+	for (const namespaces of [null, {}, [null], [{ ns: 1 }], [nativeRow, nativeRow],
+		...[{ value: [] }, { value: undefined }, { base: null }, { user: "secret" }, { revision: -1 }, { revision: 0.5 },
+			{ revision: 2 ** 53 }, { revision: undefined }].map(patch => [{ ...nativeRow, ...patch }])]) {
+		f.native[describe] = { namespaces };
+		await refused(await f.post(describe), 503);
+		await refused(await f.post(mutate, noticeArgs), 503);
+	}
+	f.native[describe] = { namespaces: [otherRow] };
+	await settingsSuccess(await f.post(describe), { writable: false, hasDocument: false, namespaces: [otherRow] });
+	await refused(await f.post(mutate, noticeArgs), 503);
+	f.native[describe] = nativeDescription;
+	await settingsSuccess(await f.post(describe), webDescription());
+});
+
+test("Continue rejects every alternate envelope, operation and target before policy", async t => {
+	const f = await settingsFixture(t);
+	const wire = settingsWire(mutate, noticeArgs);
+	for (const invalid of [null, [], noticeArgs, { args: noticeArgs }, { payload: wire.payload },
+		{ ...wire, type: undefined }, { ...wire, type: "server-response" }, { ...wire, method: undefined },
+		{ ...wire, method: describe }, { ...wire, rpcId: undefined }, { ...wire, rpcId: 1 },
+		{ ...wire, args: noticeArgs }, { ...wire, payload: noticeArgs }, { ...wire, payload: { ...wire.payload, ns: notice } },
+		{ ...wire, payload: {} }, { ...wire, payload: null }, { ...wire, payload: { args: null } },
+		{ ...wire, payload: { args: [] } }, { ...wire, payload: { args: { args: noticeArgs } } }]) {
+		await refused(await f.post(mutate, {}, { wire: invalid }), 403);
+	}
+	const badOps = [
+		undefined, null, {}, [], [null], [noticeOp, noticeOp], [noticeOp, { ...noticeOp, path: ["theme"] }],
+		...[{ op: undefined }, { op: "unset" }, { value: undefined }, { value: "2026-09-28.2" }, { value: true },
+			{ ns: notice }, { path: undefined }, { path: "welcomeNoticeVersion" }, { path: [] }, { path: ["theme"] },
+			{ path: ["welcomeNoticeVersion", "child"] }].map(patch => [{ ...noticeOp, ...patch }]),
+	];
+	for (const patch of [{ ns: undefined }, { ns: "other" }, { namespace: notice }, { sessionId: "shared" },
+		{ ["__proto__"]: {} }, ...badOps.map(ops => ({ ops })),
+		...[undefined, -1, 2 ** 53, 1.5, "7", null, false].map(expectedRevision => ({ expectedRevision }))]) {
+		await refused(await f.post(mutate, { ...noticeArgs, ...patch }, { user: "admin" }), 403);
+	}
+	noDispatch(f.calls);
+	await settingsSuccess(await f.post(describe, {}, { user: "admin" }), webDescription());
+});
+
+test("Continue conflicts and retries use the current revision, a local Peer and only the native describe method", async t => {
+	const f = await settingsFixture(t);
+	await settingsResult(await f.post(mutate, { ...noticeArgs, expectedRevision: 6 }), { ok: false, error: {
+		code: "settings/conflict", message: "Settings changed. Please try again.", details: { ns: notice, expected: 6, actual: 7 },
+	} });
+	await settingsSuccess(await f.post(describe), webDescription());
+	for (const args of [{ expectedRevision: 7, ops: [noticeOp], ns: notice }, noticeArgs]) {
+		const before = f.calls.gateway.length;
+		await settingsSuccess(await f.post(mutate, args), acknowledgedRow);
+		const principal = f.accounts.get("owner");
+		assert.deepEqual(f.calls.policy.slice(-2), [{ endpoint: mutate, args, principal }, { endpoint: describe, args: {}, principal }]);
+		assert.equal(f.calls.gateway.length, before + 1);
+		const invocation = f.calls.gateway.at(-1);
+		assert.equal(`${invocation.namespace}/${invocation.method}`, describe);
+		assert.equal(invocation.peer, f.peer);
+		assert.equal(invocation.args, f.calls.policy.at(-1).args);
+		assert.ok(Object.isFrozen(invocation.args));
+	}
+	f.accounts.set("other-tab", f.accounts.get("owner"));
+	await settingsSuccess(await f.post(describe, {}, { user: "other-tab" }), webDescription(acknowledgedRow));
+	await settingsSuccess(await f.post(describe, {}, { user: "reader" }), webDescription());
+	f.auth.notifySessionsRevoked("owner");
+	assert.notEqual(f.admit("owner"), f.peer);
+	await settingsSuccess(await f.post(describe), webDescription());
+	const row = { ns: notice, value: {}, revision: 0 };
+	f.native[describe] = { namespaces: [row] };
+	await settingsSuccess(await f.post(mutate, { ...noticeArgs, expectedRevision: 0 }, { user: "admin" }),
+		{ ...row, value: { welcomeNoticeVersion: version } });
+});
+
+test("independent policies can veto either Continue step or discovery; exceptions never grant access", async t => {
+	const f = await settingsFixture(t);
+	const denial = { code: "restricted", message: "Access restricted." };
+	for (const [method, stop] of [[mutate, mutate], [mutate, describe], [credentials, credentials]]) {
+		for (const throws of [false, true]) {
+			const dispose = f.auth.registerPolicy(endpoint => {
+				if (endpoint !== stop) return;
+				if (throws) throw new Error("secret policy");
+				return denial;
+			});
+			const response = await f.post(method, method === mutate ? noticeArgs : { refs: [] });
+			if (throws) await refused(response, 503);
+			else await refused(response, 403, "POST", denial.code, denial.message);
+			assert.deepEqual(f.calls.policy.splice(0).map(call => call.endpoint), method === stop ? [method] : [method, stop]);
+			dispose();
+		}
+	}
+	assert.deepEqual(f.calls.gateway, []);
+	await settingsSuccess(await f.post(describe), webDescription());
+});
+
+async function pauseSettings(f, endpoint, phase, change, reply = new Reply()) {
+	const barrier = phase === "headers" ? beforeHeaders(f) : gate();
+	if (phase === "login") {
+		const resolve = f.providers.auth.resolveToken;
+		f.providers.auth.resolveToken = async token => {
+			const principal = await resolve(token);
+			await barrier.pause();
+			return principal;
+		};
+	} else if (phase === "native") f.hooks.invoke = barrier.pause;
+	else if (phase !== "headers") f.auth.registerPolicy(method => method === phase ? barrier.pause() : undefined);
+	const pending = f.post(endpoint, endpoint === mutate ? noticeArgs : {}, { reply });
+	try {
+		assert.equal(await Promise.race([barrier.started, pending.then(() => "finished")]), undefined, `must reach ${phase}`);
+		assert.equal(reply.status, undefined);
+		assert.equal(f.calls.gateway.length, phase === "native" || phase === "headers" ? 1 : 0);
+		await change(f, f.calls.policy[0]?.args);
+	} finally {
+		barrier.release();
+	}
+	return pending;
+}
+
+for (const [phase, cause, change] of [
+	[mutate, "revision", args => { args.expectedRevision++; }],
+	[mutate, "operation count", args => { args.ops.push(noticeOp); }],
+	[describe, "target path", args => { args.ops[0].path[0] = "theme"; }],
+	[describe, "revision", args => { args.expectedRevision = 0; }],
+]) {
+	test(`Continue revalidates the ${cause} after ${phase} policy`, async t => {
+		const f = await settingsFixture(t);
+		await refused(await pauseSettings(f, mutate, phase, (_, args) => change(args)), 403);
+		assert.deepEqual(f.calls.gateway, []);
+		await settingsSuccess(await f.post(describe), webDescription());
+	});
+}
+
+test("once describe starts, retained policy arguments cannot redirect Continue or alter the revision", async t => {
+	const f = await settingsFixture(t);
+	const response = await pauseSettings(f, mutate, "native", (_, args) => {
+		Reflect.set(args, "expectedRevision", 8);
+		Reflect.set(args.ops[0].path, 0, "theme");
+		Reflect.set(args.ops[0], "value", "not-the-notice");
+	});
+	await settingsSuccess(response, acknowledgedRow);
+	await settingsSuccess(await f.post(describe), webDescription(acknowledgedRow));
+});
+
+test("a login lost on entering the request scope is rejected before configuration policy", async t => {
+	const f = await settingsFixture(t);
+	f.providers.auth.withPrincipal = (principal, run) => {
+		f.accounts.delete("owner");
+		return withPrincipal(principal, run);
+	};
+	await refused(await f.post(mutate, noticeArgs), 401);
+	noDispatch(f.calls);
+});
+
+const expireOwner = f => f.accounts.delete("owner");
+const replaceOwner = f => {
+	f.connection.disposePeerFor("owner");
+	assert.notEqual(f.admit("owner"), f.peer);
+};
+for (const [endpoint, phase, cause, status, change] of [
+	[describe, "login", "replaced Peer", 401, replaceOwner],
+	[describe, "login", "changed gateway", 503, f => f.replace("typertGateway")],
+	[mutate, mutate, "expired login", 401, expireOwner],
+	[mutate, describe, "replaced Peer", 401, replaceOwner],
+	[mutate, describe, "changed session access", 503, f => f.replace("sessionAccess")],
+	[catalog, catalog, "changed auth", 503, f => f.replace("auth")],
+	[mutate, "native", "expired login", 401, expireOwner],
+	[mutate, "native", "changed gateway", 503, f => f.replace("typertGateway")],
+	[describe, "native", "replaced Peer", 401, replaceOwner],
+	[catalog, "native", "uncallable gateway", 503, f => { delete f.providers.typertGateway.invoke; }],
+	[describe, "headers", "expired login", 401, expireOwner],
+	[describe, "headers", "changed gateway", 503, f => f.replace("typertGateway")],
+]) {
+	test(`${endpoint}: ${cause} during ${phase} suppresses dispatch or delivery`, async t => {
+		const f = await settingsFixture(t), owner = f.accounts.get("owner");
+		await refused(await pauseSettings(f, endpoint, phase, change), status);
+		assert.equal(f.calls.gateway.length, phase === "native" || phase === "headers" ? 1 : 0);
+		if (phase === "login") noDispatch(f.calls);
+		if (phase === mutate) assert.deepEqual(f.calls.policy.map(call => call.endpoint), [mutate]);
+		if (phase === "native" && change === replaceOwner) assert.ok(f.calls.gateway[0].signal.aborted);
+		if (endpoint === mutate) {
+			f.accounts.set("owner", owner);
+			await settingsSuccess(await f.post(describe), webDescription());
+		}
+	});
+}
+
+test("a stale policy rejection cannot replace the live login failure", async t => {
+	const f = await settingsFixture(t);
+	f.auth.registerPolicy(() => {
+		expireOwner(f);
+		return { code: "restricted", message: "Access restricted." };
+	});
+	await refused(await f.post(describe), 401);
+	assert.deepEqual(f.calls.gateway, []);
+});
+
+test("a lost login suppresses native errors", async t => {
+	const f = await settingsFixture(t);
+	f.hooks.failure = new RemoteError("gateway/internal", "secret", {});
+	await refused(await pauseSettings(f, describe, "native", expireOwner), 401);
+});
+
+test("a disconnected Continue cannot acknowledge", async t => {
+	const f = await settingsFixture(t), reply = new Reply();
+	assert.equal(await pauseSettings(f, mutate, "native", () => reply.destroy(), reply), undefined);
+	assert.ok(f.calls.gateway[0].signal.aborted);
+	assert.equal(reply.status, undefined);
+	assert.deepEqual(reply.chunks, []);
+	await settingsSuccess(await f.post(describe), webDescription());
+});
+
+test("revocation after configuration headers destroys the response without exposing bytes", async t => {
+	const f = await settingsFixture(t), reply = new Reply();
+	reply.writeHead = (status, headers) => {
+		Reply.prototype.writeHead.call(reply, status, headers);
+		expireOwner(f);
+	};
+	await f.post(describe, {}, { reply });
+	assert.equal(reply.status, 200);
+	assert.equal(reply.headers.get("cache-control"), "private, no-store");
+	assert.deepEqual(reply.chunks, []);
+	assert.ok(reply.destroyed);
+	assert.equal(reply.writableEnded, false);
 });
 
 test("exact registrations reject malformed descriptors and cannot shadow encoded uploads", async t => {
@@ -923,12 +1341,8 @@ async function imageFixture(t, match = 0) {
 			body: JSON.stringify(payload), ...options,
 		});
 	}
-	async function replace(key) {
-		await f.release[key]();
-		f.ctx.provide(key, { ...f.providers[key] });
-	}
 	t.after(() => assert.equal(calls.storage, 0, "the carrier must not preflight the image store"));
-	return { ...f, peer, readable, hooks, observations, pages, post, replace };
+	return { ...f, peer, readable, hooks, observations, pages, post };
 }
 
 function imageDenied(response) {

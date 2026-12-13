@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { connect, guard, protocol } from './rc1-streams.mjs';
 import { events } from './rc1-events.mjs';
-import { blockedRoutes, readExports, rejectExports, rejectHostCapabilities, rejectOperations, writerOperations } from './rc1-fetch.mjs';
+import {
+  blockedRoutes, checkColdSettings, checkWebSettings, readExports, rejectExports, rejectHostCapabilities,
+  rejectOperations, writerOperations,
+} from './rc1-fetch.mjs';
 
 const roles = ['owner', 'reader', 'outsider', 'admin'];
 const imageMethod = 'session/attachment';
@@ -531,7 +534,7 @@ async function membershipChanges(api, users, state, views, group, other, outside
   }, ['reader']);
 }
 
-export async function sessions(api, markers) {
+export async function sessions(api, markers, settings) {
   const users = await signIn(api);
   const { owner, reader, admin, outsider } = users;
   const { personalIds, personalPaths } = await personalWorkspaces(api, users);
@@ -554,6 +557,7 @@ export async function sessions(api, markers) {
   };
   const other = await watching(api, users, state, 'fresh', views =>
     liveCreates(api, users, state, views, personal, group, ownReader, ownAdmin, ownOutsider));
+  await checkWebSettings(api, users, settings);
   for (const [method, fields] of mutationProbes()) {
     const owned = { request: { ...fields, sessionId: personal.id } };
     for (const args of [
@@ -614,9 +618,10 @@ export async function sessions(api, markers) {
   return state;
 }
 
-export async function persisted(api, state) {
+export async function persisted(api, state, priorRef) {
   const users = await signIn(api);
   for (const role of roles) await checkVisibility(api, users[role], role, state, 'cold');
+  await checkColdSettings(api, users.owner, priorRef);
   await rejectImageSubstitutions(api, users, state);
   // The browser should see one named live row alongside the other cold library row.
   await rename(api, users.owner, state.groupSessionId, state.groupTitle);

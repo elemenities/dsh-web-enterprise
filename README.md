@@ -27,6 +27,12 @@
 
 未审核的注册 Fetch 路由对所有人禁用，包括文件预览、变更摘要与差异、相关桌面打开操作、聊天导入和部分插件图片。
 
+## 共享设置只读
+
+所有网页账号（包括管理员）都可以查看已脱敏的设置、凭据引用是否已配置和模型目录，但不能更改部署设置、凭据或默认模型。请联系主机运维人员进行更改。主题等依赖主机设置的偏好可能无法保存。企业账号、角色和群组管理以及会话内选模型仍按各自的权限执行。
+
+首次使用时，请在「预览版说明」中点击「继续」。同一账号的标签页共享本次确认，刷新后仍有效；退出登录、登录被撤销或服务重启后需要重新确认。此操作不修改其他用户的设置。
+
 ## 网页端的主机访问限制
 
 所有网页账号（包括通过回环地址访问的管理员和会话创建者）都不能使用终端、浏览工作区文件，或在主机的桌面应用中打开文件、目录和设置文档。部分入口仍可见，但操作会被拒绝。
@@ -83,6 +89,10 @@ Personal images are owner-only. Current members and auditing admins can view ima
 Only the current session writer can upload raw or encoded files, copy Markdown or export a ZIP. Group creators must still be members; auditing admins cannot export shared sessions. While signed in, use `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false` for one log and its referenced attachments. The stock menu and `/export` request a tree; their preflight returns 403 without a download. There is no replacement browser action.
 
 Unreviewed registered Fetch routes are blocked for everyone, including file previews, change summaries/diffs, related desktop actions, chat import and some plugin imagery.
+
+**Shared settings are read-only.** All web users, including admins, can see redacted settings, whether named credentials are configured, and the model catalog. Ask the host operator to change settings, credentials or the deployment default. Preferences such as the theme may not persist. Account, role and group administration and per-session model selection keep their own permissions.
+
+Click **Continue** on the Preview Notice. The choice survives refreshes and is shared by the same account’s active tabs, not by other users. Sign-out, revocation or server restart resets it.
 
 **Web access to the host:** The web profile blocks terminals, workspace file browsing and opening files, folders or settings documents in desktop apps, even for admins and session creators on loopback. Some controls may remain visible but refuse the action. The group workspace picker can still list and create directories or use the native folder chooser when the `Host` header names a loopback address. This checks the header, not the client's network address, and is not a filesystem sandbox.
 

@@ -84,8 +84,25 @@ The group workspace picker is a deliberate exception. `directoryPicker/pick`,
 `directoryPicker/list` and `directoryPicker/createDirectory` require a loopback
 `Host` authority, even if other hosts are trusted. Depending on the picker,
 users can still browse and create directories or invoke the native folder
-chooser. These checks do not confine filesystem access, restrict trusted
-in-process calls or establish a general policy for settings and credentials.
+chooser. These checks do not confine filesystem access or restrict trusted
+in-process calls.
+
+### Shared configuration
+
+An enterprise administrator manages accounts, not the deployment. The
+mounted web API allows authenticated, query-free POSTs to `settings/describe`,
+`credentials/describe` and `models/catalog`. All roles can see the redacted
+settings, the configured status of named credential references and the
+model catalog. Credential sources and masked previews are omitted. This is
+not credential isolation. The shared Fetch handler refuses all three
+namespaces, including reads.
+
+Deployment writes, native document opening and default model initialization
+are forbidden. The only accepted `settings/mutate` is the rc.1 Preview Notice
+acknowledgement at the current revision. It changes only the live account
+Peer's view, never the host configuration. Other accounts do not inherit it,
+even if the host has already acknowledged the notice. Peer eviction or server
+restart clears it. Do not use this transient preference as a consent record.
 
 ### Index-read projection
 

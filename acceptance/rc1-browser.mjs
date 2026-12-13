@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { chromium } from 'playwright'
+import { checkNoticeResult, noticeArgs, noticeNamespace } from './rc1-fetch.mjs'
 
 const button = (root, name) => root.getByRole('button', { name, exact: true })
 const dialog = (page, name) => page.getByRole('dialog', { name, exact: true })
@@ -19,11 +21,16 @@ async function observe(page, method, action) {
     page.waitForResponse(res => new URL(res.url()).pathname === `/api/${method}` && res.request().method() === 'POST'),
     action(),
   ])
+  return rpcValue(response, method)
+}
+
+async function rpcValue(response, method) {
   assert.equal(response.status(), 200)
   const request = response.request().postDataJSON()
   const body = await response.json()
   assert.equal(request.method, method)
-  assert.ok(request.rpcId && request.rpcId === body.rpcId)
+  assert.ok(request.type === 'client-request' && body.type === 'server-response')
+  assert.ok(typeof request.rpcId === 'string' && request.rpcId && request.rpcId === body.rpcId)
   assert.equal(body.result.ok, true)
   return body.result.value
 }
@@ -40,13 +47,57 @@ async function installOnboardingHandlers(page) {
   }
 }
 
-async function enterprise(page, account, admin) {
+async function openSettings(page) {
   const settings = /^(设置|Settings)$/
   const menu = button(page, /^(账号菜单|Account menu)$/)
   const launcher = menu.or(button(page, settings))
   await launcher.click()
   if (await menu.isVisible()) await page.getByRole('menuitem', { name: /^(设置|Settings)/ }).click()
   const panel = page.locator('[data-shortcut-modal="settings"]')
+  await panel.waitFor()
+  return panel
+}
+
+async function checkBatch(request) {
+  const args = request.postDataJSON().payload.args
+  assert.ok(isDeepStrictEqual(Object.keys(args), ['refs']))
+  const { refs } = args
+  assert.ok(Array.isArray(refs) && refs.length > 0 && refs.length <= 64 && refs.every(ref => typeof ref === 'string'))
+  const response = await request.response()
+  assert.equal(response.headers()['cache-control'], 'private, no-store')
+  const value = await rpcValue(response, 'credentials/describe')
+  assert.ok(Object.keys(value).length === refs.length && refs.every(ref => {
+    const info = value[ref]
+    return typeof info?.configured === 'boolean' && info.writable === false && Object.keys(info).length === 2
+  }))
+}
+
+async function checkModels(panel, audit) {
+  const models = button(panel, /^(模型|Models)$/)
+  await models.click()
+  await models.and(panel.locator('[aria-current="true"]')).waitFor()
+  await panel.getByText(/^(当前部署的设置文档为只读。|The settings document is read-only in this deployment\.)$/).waitFor()
+  const addProvider = button(panel, /^(添加模型提供商|Add model provider)$/)
+  await addProvider.waitFor()
+  assert.ok(await addProvider.isDisabled())
+  // The store can preload during onboarding, and becomes ready even on a failed credential read.
+  assert.ok(audit.batches.length > 0)
+  await Promise.all(audit.batches)
+  // The unconfigured provider opens its setup card even in read-only mode.
+  // Dismiss it through the UI before taking evidence or switching sections.
+  const setup = panel.locator('li:has(input[type=password]:visible)')
+  if (await setup.count()) {
+    assert.ok(await setup.locator('input[type=password]').isDisabled())
+    await button(setup, /^(取消|Cancel)$/).click()
+    await setup.waitFor({ state: 'hidden' })
+  }
+}
+
+async function enterprise(page, account, admin) {
+  return selectEnterprise(await openSettings(page), account, admin)
+}
+
+async function selectEnterprise(panel, account, admin) {
   await button(panel, '企业管理').click()
   const tabs = panel.getByRole('navigation', { name: '企业管理导航' })
   await button(tabs, '当前账户').waitFor()
@@ -61,14 +112,33 @@ async function createMember(page, panel) {
   await button(panel, '添加用户').click()
   const username = 'rc1-browser-member'
   const displayName = 'Browser Member'
+  const password = randomBytes(24).toString('base64url')
   await panel.getByLabel('登录名').fill(username)
   await panel.getByLabel('显示名').fill(displayName)
-  await panel.getByLabel('初始密码').fill(randomBytes(24).toString('base64url'))
+  await panel.getByLabel('初始密码').fill(password)
   await observe(page, 'authAdmin/createUser', () => button(panel, '创建用户').click())
   await panel.getByLabel('初始密码').waitFor({ state: 'detached' })
   const row = panel.getByRole('row').filter({ hasText: `@${username}` })
   for (const label of [displayName, 'member', '正常']) await row.getByText(label, { exact: true }).waitFor()
   await row.scrollIntoViewIfNeeded()
+  return { username, password }
+}
+
+async function loginFields(page, account) {
+  await page.locator('#username').fill(account.username)
+  await page.locator('#password').fill(account.password)
+}
+
+async function signOut(page, panel, origin) {
+  await button(panel, '当前账户').click()
+  const [logout] = await Promise.all([
+    page.waitForResponse(`${origin}/api/auth/logout`),
+    button(panel, '退出登录').click(),
+  ])
+  assert.ok(logout.ok())
+  await page.waitForURL(`${origin}/login`)
+  await page.locator('#username').waitFor()
+  assert.ok(!(await page.context().cookies(origin)).some(cookie => cookie.name === 'dsh_session'))
 }
 
 async function sharedSession(page, panel, state, writable) {
@@ -128,45 +198,100 @@ export async function browser(api, state) {
     await page.screenshot({ path: join(root, `${name}.png`), animations: 'disabled', mask: [page.locator('input[type=password]')] })
   }
 
-  async function scenario(client, role) {
+  async function isolated(client, role, run) {
     check(`${role}: create isolated context`)
     const context = await client.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' })
     const page = await context.newPage()
-    const account = accounts[role]
-    const admin = role === 'admin'
-    const noGroups = admin || role === 'outsider'
-    const visible = new Set([state.personalIds[role]])
-    const createTargets = new Set()
-    let boots = 0
-    let documents = 0
-    let connections = 0
-    let grants = 0
-    let visibleRefusals = 0
-    let signingOut = false
-    const checkNavigation = () => {
-      for (const id of createTargets) assert.ok(visible.has(id), 'session/create attempted in an invisible workspace')
-      createTargets.clear()
-      assert.equal(documents, boots, 'unexpected page refresh')
-      // Each group grant may cause a native reconnect before the explicit reload.
-      assert.ok(connections >= boots && connections <= boots + grants, 'unexpected mux connection count')
-    }
-    const sidebar = async () => {
-      for (const id of visible) await page.locator(`[data-row-key="workspace:${id}"]`).waitFor()
-      // An empty key represents the synthetic Ungrouped bucket, not a Workspace.
-      const rows = page.locator('[data-row-key^="workspace:"]:not([data-row-key="workspace:"])')
-      const keys = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.rowKey))
-      assert.deepEqual(keys.sort(), Array.from(visible, id => `workspace:${id}`).sort())
-      checkNavigation()
-    }
+    const audit = { notices: 0, batches: [], visibleRefusals: 0, signingOut: false }
     try {
       await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
       page.setDefaultTimeout(6000)
       page.on('pageerror', () => { clientFailure ??= 'uncaught client exception' })
+      page.on('request', request => {
+        if (request.isNavigationRequest() && request.url() === `${origin}/`) audit.batches = []
+        if (request.url() === `${origin}/api/auth/logout` && request.method() === 'POST') audit.signingOut = true
+        if (request.url() === `${origin}/api/auth/login` && request.method() === 'POST') audit.signingOut = false
+        const { pathname } = new URL(request.url())
+        if (!/^\/api\/(settings|credentials|models)\//.test(pathname)) return
+        if (request.method() !== 'POST') {
+          clientFailure ??= 'unexpected configuration request'
+          return
+        }
+        if (pathname === '/api/settings/describe' || pathname === '/api/models/catalog') return
+        if (pathname === '/api/credentials/describe') {
+          if (role === 'admin' || role === 'new member') {
+            audit.batches.push(checkBatch(request).catch(() => { clientFailure ??= 'credential batch failed' }))
+          }
+          return
+        }
+        if (pathname === '/api/settings/mutate') {
+          audit.notices++
+          try {
+            const body = request.postDataJSON()
+            const { rpcId, payload } = body
+            const revision = payload.args.expectedRevision
+            if (Number.isSafeInteger(revision) && revision >= 0 && typeof rpcId === 'string'
+              && isDeepStrictEqual(body, {
+                type: 'client-request', rpcId, method: 'settings/mutate', payload: { args: noticeArgs(revision) },
+              })) return
+          } catch { /* Treat malformed requests as unexpected writes. */ }
+        }
+        clientFailure ??= 'unexpected configuration write'
+      })
+      page.on('console', message => {
+        if (!['error', 'warning'].includes(message.type())) return
+        const summary = message.text().split('\n', 1)[0]
+        if (summary.startsWith('initial Session restoration failed:')) {
+          if (audit.visibleRefusals > 0) audit.visibleRefusals--
+          else if (!audit.signingOut) {
+            const category = /403/.test(summary) ? 'forbidden' : /fetch|network/i.test(summary) ? 'network'
+              : /abort|cancel/i.test(summary) ? 'aborted' : /workspace/i.test(summary) ? 'workspace' : 'other'
+            clientFailure ??= `initial session restoration failed (${category})`
+          }
+        } else if (/web boot:.*did not activate|Failed to load plugins|@duiba\/dsh-[^\s]*enterprise|ui-enterprise:/i.test(summary)) {
+          clientFailure ??= 'client boot or enterprise activation error'
+        }
+      })
+      await run(page, audit)
+    } catch (error) {
+      if (page.url() === `${origin}/` && !await page.locator('input[type=password]:visible').count()) await evidence(page, 'failure')
+      throw error
+    } finally {
+      await context.close()
+    }
+  }
+
+  let member
+  async function scenario(client, role) {
+    await isolated(client, role, async (page, audit) => {
+      const account = accounts[role]
+      const admin = role === 'admin'
+      const noGroups = admin || role === 'outsider'
+      const visible = new Set([state.personalIds[role]])
+      const createTargets = new Set()
+      let boots = 0
+      let documents = 0
+      let connections = 0
+      let grants = 0
+      const checkNavigation = () => {
+        for (const id of createTargets) assert.ok(visible.has(id), 'session/create attempted in an invisible workspace')
+        createTargets.clear()
+        assert.equal(documents, boots, 'unexpected page refresh')
+        // Each group grant may cause a native reconnect before the explicit reload.
+        assert.ok(connections >= boots && connections <= boots + grants, 'unexpected mux connection count')
+      }
+      const sidebar = async () => {
+        for (const id of visible) await page.locator(`[data-row-key="workspace:${id}"]`).waitFor()
+        // An empty key represents the synthetic Ungrouped bucket, not a Workspace.
+        const rows = page.locator('[data-row-key^="workspace:"]:not([data-row-key="workspace:"])')
+        const keys = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.rowKey))
+        assert.deepEqual(keys.sort(), Array.from(visible, id => `workspace:${id}`).sort())
+        checkNavigation()
+      }
       page.on('websocket', socket => {
         if (new URL(socket.url()).pathname === '/api/remote.mux') connections++
       })
       page.on('request', request => {
-        if (request.url() === `${origin}/api/auth/logout` && request.method() === 'POST') signingOut = true
         if (request.isNavigationRequest() && request.frame() === page.mainFrame() && request.url() === `${origin}/`) documents++
         if (new URL(request.url()).pathname === '/api/session/create' && request.method() === 'POST') {
           createTargets.add(request.postDataJSON().payload.args.request.workspaceId)
@@ -177,24 +302,10 @@ export async function browser(api, state) {
         const { workspaceId, sessionId } = response.request().postDataJSON().payload.args.request
         // Revoking the Peer tears down subscriptions before navigation completes.
         // The stock reconciler can retry restoration with the just-revoked cookie.
-        if (signingOut && response.status() === 401) return
+        if (audit.signingOut && response.status() === 401) return
         // The stock client can try a visible audit-only group or another member's named blank.
-        if (response.status() === 403 && workspaceId === state.groupWorkspaceId && (admin || sessionId)) visibleRefusals++
+        if (response.status() === 403 && workspaceId === state.groupWorkspaceId && (admin || sessionId)) audit.visibleRefusals++
         else clientFailure ??= `session/create HTTP ${response.status()} (${visible.has(workspaceId) ? 'visible' : 'invisible'} workspace)`
-      })
-      page.on('console', message => {
-        if (!['error', 'warning'].includes(message.type())) return
-        const summary = message.text().split('\n', 1)[0]
-        if (summary.startsWith('initial Session restoration failed:')) {
-          if (visibleRefusals > 0) visibleRefusals--
-          else if (!signingOut) {
-            const category = /403/.test(summary) ? 'forbidden' : /fetch|network/i.test(summary) ? 'network'
-              : /abort|cancel/i.test(summary) ? 'aborted' : /workspace/i.test(summary) ? 'workspace' : 'other'
-            clientFailure ??= `initial session restoration failed (${category})`
-          }
-        } else if (/web boot:.*did not activate|Failed to load plugins|@duiba\/dsh-[^\s]*enterprise|ui-enterprise:/i.test(summary)) {
-          clientFailure ??= 'client boot or enterprise activation error'
-        }
       })
       await installOnboardingHandlers(page)
       const boot = async (action, ids) => {
@@ -223,8 +334,7 @@ export async function browser(api, state) {
       }
       check(`${role}: login and enterprise scope lookup`)
       await page.goto(`${origin}/login`)
-      await page.locator('#username').fill(account.username)
-      await page.locator('#password').fill(account.password)
+      await loginFields(page, account)
       await boot(() => page.locator('#submit').click(), noGroups ? [] : [state.groupId])
 
       if (role === 'owner') {
@@ -304,10 +414,16 @@ export async function browser(api, state) {
 
       check(`${role}: open enterprise settings and verify permissions`)
       checkNavigation()
-      let panel = await enterprise(page, account, admin)
+      let panel = await openSettings(page)
+      if (admin) {
+        check('admin: read-only Models and credential discovery')
+        await checkModels(panel, audit)
+        await evidence(page, 'settings')
+      }
+      await selectEnterprise(panel, account, admin)
       if (admin) {
         check('admin: create and verify member')
-        await createMember(page, panel)
+        member = await createMember(page, panel)
         await evidence(page, 'admin')
       } else if (!noGroups) {
         check(`${role}: refresh shared library, decode journaled image and verify composer`)
@@ -357,30 +473,64 @@ export async function browser(api, state) {
       }
       check(`${role}: sign out`)
       checkNavigation()
-      await button(panel, '当前账户').click()
-      const [logout] = await Promise.all([
-        page.waitForResponse(`${origin}/api/auth/logout`),
-        button(panel, '退出登录').click(),
-      ])
-      assert.ok(logout.ok())
-      await page.waitForURL(`${origin}/login`)
-      await page.locator('#username').waitFor()
-      assert.ok(!(await context.cookies(origin)).some(cookie => cookie.name === 'dsh_session'))
+      await signOut(page, panel, origin)
       checkNavigation()
       check(`${role}: close context`)
       diag(`Chromium ${role}: enterprise scenario passed`)
-    } catch (error) {
-      if (page.url() === `${origin}/` && !await page.locator('input[type=password]:visible').count()) await evidence(page, 'failure')
-      throw error
-    } finally {
-      await context.close()
+    })
+  }
+
+  // No auto-dismiss handlers: only a real Continue can make this blank account usable.
+  async function firstRun(page, audit) {
+    const preview = dialog(page, /^(预览版说明|Preview Notice)$/)
+    const submit = () => page.locator('#submit').click()
+    async function visit(action, acknowledged, previousPosts) {
+      check('new member: observe settings at boot')
+      const description = await observe(page, 'settings/describe', action)
+      await page.waitForURL(`${origin}/`)
+      const notice = noticeNamespace(description, acknowledged)
+      assert.equal(audit.notices, previousPosts)
+      if (!acknowledged) {
+        check('new member: Continue from blocking preview')
+        await preview.waitFor()
+        await page.locator('#root[inert]').waitFor({ state: 'attached' })
+        const accepted = await observe(page, 'settings/mutate', () => button(preview, /^(继续|Continue)$/).click())
+        checkNoticeResult(accepted, notice)
+      }
+      check('new member: restored blank session')
+      await preview.waitFor({ state: 'hidden' })
+      await page.locator('#root:not([inert])').waitFor({ state: 'attached' })
+      await editableComposer(page).waitFor()
+      assert.equal(await page.locator('[data-message-bubble]').count(), 0)
+      check('new member: read-only Models and Enterprise')
+      const panel = await openSettings(page)
+      await checkModels(panel, audit)
+      await selectEnterprise(panel, member, false)
+      assert.equal(audit.notices, previousPosts + (acknowledged ? 0 : 1))
+      return panel
     }
+
+    await page.goto(`${origin}/login`)
+    await loginFields(page, member)
+    await visit(submit, false, 0)
+    const reloaded = await visit(() => page.reload(), true, 1)
+    check('new member: sign out after reload')
+    await signOut(page, reloaded, origin)
+    assert.equal(audit.notices, 1)
+    await loginFields(page, member)
+    const fresh = await visit(submit, false, 1)
+    check('new member: sign out after fresh notice')
+    await signOut(page, fresh, origin)
+    assert.equal(audit.notices, 2)
+    check('new member: close context')
+    diag('Chromium new member: Continue, reload, read-only Models, Enterprise and fresh notice after logout passed')
   }
 
   try {
     const client = await chromium.launch({ executablePath: process.env.RC1_CHROMIUM, headless: true })
     try {
       for (const role of ['admin', 'outsider', 'owner', 'reader']) await scenario(client, role)
+      await isolated(client, 'new member', firstRun)
       check('close Chromium')
     } finally {
       await client.close()
