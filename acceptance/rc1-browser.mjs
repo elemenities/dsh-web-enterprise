@@ -6,6 +6,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { chromium } from 'playwright'
 import { checkNoticeResult, noticeArgs, noticeNamespace } from './rc1-fetch.mjs'
 import { cardSample, pluginMethods } from './rc1-plugin-cases.mjs'
+import { browserMinimums, roleCases, unaryCases } from './rc1-unary-cases.mjs'
+import { auditPost, checkBrowserMinimums, validateCases } from './rc1-unary.mjs'
 
 const button = (root, name) => root.getByRole('button', { name, exact: true })
 const dialog = (page, name) => page.getByRole('dialog', { name, exact: true })
@@ -306,6 +308,7 @@ async function sharedSession(page, panel, state, writable, evidence) {
 
 export async function browser(api, state) {
   const { origin, root, accounts, login, rpc, diag } = api
+  const casesById = validateCases(unaryCases, roleCases, browserMinimums)
   let stage = 'launch Chromium'
   let clientFailure
   const check = name => {
@@ -323,6 +326,7 @@ export async function browser(api, state) {
     check(`${role}: create isolated context`)
     const context = await client.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' })
     const page = await context.newPage()
+    const seen = new Set()
     const audit = { notices: 0, batches: [], visibleRefusals: 0, signingOut: false, suppressFailureShot: false }
     try {
       await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
@@ -332,13 +336,17 @@ export async function browser(api, state) {
         if (request.isNavigationRequest() && request.url() === `${origin}/`) audit.batches = []
         if (request.url() === `${origin}/api/auth/logout` && request.method() === 'POST') audit.signingOut = true
         if (request.url() === `${origin}/api/auth/login` && request.method() === 'POST') audit.signingOut = false
-        const { pathname } = new URL(request.url())
+        const { pathname, origin: requestOrigin } = new URL(request.url())
         if (pathname.startsWith('/api/sessionReferenceResolver/') || pathname.startsWith('/api/fileReferences/')) {
           audit.suppressFailureShot = true
           clientFailure ??= 'unexpected reference request'
         }
         if (pathname === '/api/plugin-manager/detail-file' || pluginPrefixes.some(prefix => pathname.startsWith(prefix))) {
           clientFailure ??= 'unexpected plugin management request'
+        }
+        if (requestOrigin === origin && request.method() === 'POST' && pathname.startsWith('/api/')
+          && !auditPost(pathname, casesById, seen)) {
+          clientFailure ??= 'unexpected browser API operation'
         }
         if (!/^\/api\/(settings|credentials|models)\//.test(pathname)) return
         if (request.method() !== 'POST') {
@@ -388,6 +396,19 @@ export async function browser(api, state) {
       throw error
     } finally {
       await context.close()
+    }
+    check(`${role}: verify browser operations`)
+    try {
+      checkBrowserMinimums(browserMinimums[role], seen)
+    } catch (error) {
+      // Forward only the fixed diagnostic for a validated operation, never a Playwright error.
+      if (browserMinimums[role].some(id => error.message === `missing-browser-operation ${id}`)) clientFailure = error.message
+      throw error
+    }
+    if (role === 'new member') {
+      diag('Chromium new member: Continue, reload, read-only Models, Enterprise and fresh notice after logout passed')
+    } else {
+      diag(`Chromium ${role}: enterprise scenario passed`)
     }
   }
 
@@ -624,7 +645,6 @@ export async function browser(api, state) {
       await signOut(page, panel, origin)
       checkNavigation()
       check(`${role}: close context`)
-      diag(`Chromium ${role}: enterprise scenario passed`)
     })
   }
 
@@ -672,7 +692,6 @@ export async function browser(api, state) {
     await signOut(page, fresh, origin)
     assert.equal(audit.notices, 2)
     check('new member: close context')
-    diag('Chromium new member: Continue, reload, read-only Models, Enterprise and fresh notice after logout passed')
   }
 
   try {

@@ -339,6 +339,43 @@ test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not
 	noDispatch(f.calls);
 });
 
+test("mounted dynamic inventory preserves readable rows in order and rechecks membership", async t => {
+	const f = await fixture(t);
+	const endpoint = "dynamicCordisRunner/inventory";
+	const readable = { owner: new Set(["mine", "shared"]), reader: new Set(["shared", "theirs"]) };
+	f.providers.sessionAccess.canRead = (principal, id) => readable[principal.userId].has(id);
+	const rows = frozen([
+		{ pluginId: "first", agentId: "mine", packages: [] },
+		{ pluginId: "second", agentId: "shared", packages: [] },
+		{ pluginId: "third", agentId: "theirs", packages: [] },
+	]);
+	f.providers.typertGateway.invoke = invocation => {
+		f.calls.gateway.push(invocation);
+		return rows;
+	};
+
+	async function inventory(user, rpcId, expected) {
+		const peer = f.admit(user);
+		const response = await f.mounted(`/api/${endpoint}`, "POST", {
+			peer, headers: { cookie: `dsh_session=${user}`, "content-type": "application/json" },
+			body: JSON.stringify({ type: "client-request", method: endpoint, rpcId, payload: { args: {} } }),
+		});
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { type: "server-response", rpcId, result: { ok: true, value: expected } });
+		assert.deepEqual(f.calls.policy.splice(0), [{ endpoint, args: {}, principal: f.accounts.get(user) }]);
+		assert.equal(f.calls.gateway.length, 1);
+		const invocation = f.calls.gateway.shift();
+		assert.equal(invocation.namespace, "dynamicCordisRunner");
+		assert.equal(invocation.method, "inventory");
+		assert.deepEqual(invocation.args, {});
+		assert.equal(invocation.peer, peer);
+	}
+	await inventory("owner", "inventory-1", [rows[0], rows[1]]);
+	await inventory("reader", "inventory-2", [rows[1], rows[2]]);
+	readable.reader.delete("shared");
+	await inventory("reader", "inventory-3", [rows[2]]);
+});
+
 // These are already redacted native outputs. The web projection must not edit
 // them, even when a different Peer has acknowledged the same notice.
 function frozen(value) {

@@ -17,6 +17,10 @@ import {
 	rejectHostCapabilities, rejectOperations, rejectPluginAccess, rejectReferenceAccess, rejectSettingsAtAdmission,
 } from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
+import { browserMinimums, roleCases, unaryCases } from './rc1-unary-cases.mjs';
+import { createRoleEvidence, unarySignal, usersOutcome, validateCases } from './rc1-unary.mjs';
+
+const casesById = validateCases(unaryCases, roleCases, browserMinimums);
 
 const { ROOT: root, PLUGIN: plugin, CLI: cli, DSH_HOME: home } = process.env;
 const cwd = join(root, 'work');
@@ -57,7 +61,7 @@ function install(diag) {
 	diag(`plugin ${pack.integrity}; lock SHA256 runtime ${digest(join(root, 'runtime/package-lock.json'))}, profile ${digest(join(profile, 'pnpm-lock.yaml'))}`);
 }
 
-async function boot(diag, exercise, patch, { waitForImages = false, settings } = {}) {
+async function boot(diag, exercise, patch, { waitForImages = false, settings, unary = false } = {}) {
 	const args = [cli, '--profile', 'web'];
 	if (patch) {
 		const path = join(cwd, 'overlay.json');
@@ -75,6 +79,7 @@ async function boot(diag, exercise, patch, { waitForImages = false, settings } =
 	let webOrigin;
 	let imagesReady = !waitForImages;
 	let settingsReady = !settings;
+	let waiting = unary;
 	let failure;
 	const fail = message => {
 		failure ??= new Error(message);
@@ -86,7 +91,15 @@ async function boot(diag, exercise, patch, { waitForImages = false, settings } =
 			if (/(enterprise|auth-local|session-access).*(failed|pending|inactive|did not activate)/i.test(line)) fail('enterprise activation failed');
 			if (line === 'rc1: image seeds failed') return fail('image fixture setup failed');
 			if (line === 'rc1: settings fixture failed') return fail('settings fixture setup failed');
-			if (line === 'rc1: settings fixture ready') {
+			let unaryReady;
+			try {
+				unaryReady = unarySignal(line, input === child.stdout, waiting, casesById);
+			} catch (error) {
+				return fail(error.message);
+			}
+			if (unaryReady) {
+				waiting = false;
+			} else if (line === 'rc1: settings fixture ready') {
 				if (input !== child.stdout || settingsReady) return fail('unexpected settings readiness signal');
 				settingsReady = true;
 			} else if (line === 'rc1: image seeds ready') {
@@ -96,7 +109,7 @@ async function boot(diag, exercise, patch, { waitForImages = false, settings } =
 				if (input !== child.stdout || webOrigin || !/^dsh web: http:\/\/127\.0\.0\.1:\d+\/login$/.test(line)) return fail('invalid or duplicate web entry');
 				webOrigin = new URL(line.slice(9)).origin;
 			} else return;
-			if (webOrigin && imagesReady && settingsReady) ready.resolve(webOrigin);
+			if (webOrigin && imagesReady && settingsReady && !waiting) ready.resolve(webOrigin);
 		});
 	}
 	let stopping = false;
@@ -190,7 +203,7 @@ async function rejectAtAdmission(api, user, admission) {
 	await rejectReferenceAccess(api, user, sessionId, '', admission);
 }
 
-async function admission(api) {
+async function admission(api, evidence) {
 	const { origin, request, login, rpc, call, socket, stream } = api;
 	const revoked = user => rejectAtAdmission(api, user, { status: 401 });
 	assert.equal((await request('/login')).status, 200);
@@ -213,8 +226,10 @@ async function admission(api) {
 		await rpc(admin, 'authAdmin/createUser', { ...account, roles: ['member'] });
 	}
 	const member = await login(accounts.reader);
-	const denied = await call(member, 'authAdmin/users');
-	assert.equal(denied.body.result.ok, false);
+	for (const [key, user] of [['1-admin', admin], ['1-reader', member]]) {
+		const response = await call(user, 'authAdmin/users', {});
+		evidence.record(key, usersOutcome(response, member.principal.userId, accounts.reader.username));
+	}
 	await deniedSocket(socket(), 401);
 	await deniedSocket(socket(admin, foreign), 403);
 	await stream(admin, '$events', {}, async (value, ws) => {
@@ -254,8 +269,9 @@ async function withoutAccess(api) {
 
 test('packed rc.1 web profile', async t => {
 	const diag = message => t.diagnostic(message);
+	const evidence = createRoleEvidence(roleCases);
 	install(diag);
-	await boot(diag, admission);
+	await boot(diag, api => admission(api, evidence));
 	diag('HTTP authentication, admin permissions, mux and revocation passed');
 	await boot(diag, withoutAccess, [{ id: 'session-access', disabled: true }]);
 	diag('Missing access provider: protected RPC, uploads, exports and mux refused');
@@ -273,7 +289,7 @@ test('packed rc.1 web profile', async t => {
 		label: hex(), token: hex(), marker: hex(), present: `M9_PRESENT_${hex()}`, absent: `M9_ABSENT_${hex()}`,
 	};
 	let state;
-	await boot(diag, async api => { state = await sessions(api, markers, settings); }, [
+	await boot(diag, async api => { state = await sessions(api, markers, settings, evidence); }, [
 		{ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
 		{ id: 'ui-plugin-manager', disabled: false, config: { registryProbeEnabled: false } },
 		{ id: 'session-reference', disabled: false, config: { maxReferenceBytes: 65536 } },
@@ -284,11 +300,17 @@ test('packed rc.1 web profile', async t => {
 			referenceFixture('enabled'),
 		] },
 	], { waitForImages: true, settings });
-	await boot(diag, api => defaultReferences(api, state), [{ insert: [referenceFixture('default')] }]);
+	await boot(diag, api => defaultReferences(api, state), [{ insert: [
+		referenceFixture('default'),
+		{ id: 'm12-unary', name: new URL('./rc1-unary-fixture.mjs', import.meta.url).href },
+	] }], { unary: true });
+	diag('Observed default web configuration: unary registrations match the reviewed bindings');
 	diag('Reference discovery refused; private seed expanded only with the resolver re-enabled');
 	await boot(diag, async api => {
-		await persisted(api, state, settings.present);
+		await persisted(api, state, settings.present, evidence);
 		diag('Restart without fixtures: persisted projections, mixed library and clean settings passed');
 		await browser(api, state);
 	});
+	evidence.finish();
+	diag('Unary role decisions passed, including removal, restoration and restart');
 });

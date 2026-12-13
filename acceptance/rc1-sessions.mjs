@@ -10,6 +10,7 @@ import {
   rejectOperations, rejectPluginAccess, rejectReferenceAccess, writerOperations,
 } from './rc1-fetch.mjs';
 import { cardSample } from './rc1-plugin-cases.mjs';
+import { commandsOutcome } from './rc1-unary.mjs';
 
 const roles = ['owner', 'reader', 'outsider', 'admin'];
 const imageMethod = 'session/attachment';
@@ -529,13 +530,33 @@ async function rejectReferenceQueries(api, user, agentId) {
   for (const query of ['', 'm11-synthetic']) await rejectReferenceAccess(api, user, agentId, query);
 }
 
-async function membershipChanges(api, users, state, views, group, other, outsider) {
+async function checkCommands(api, evidence, key, user, agentId) {
+  const response = await api.call(user, 'commands/list', { agentId });
+  evidence.record(key, commandsOutcome(response));
+}
+
+// An optional policy may abstain and leave argument validation to the gateway.
+// Use only the owner's own live targets; neither refusal is role evidence.
+async function rejectMalformedCommandTargets(api, owner, personalId, groupId) {
+  const request = { agentId: groupId };
+  for (const args of [{}, { agentId: [personalId] }, { agentId: personalId, request }, { request }]) {
+    const { status, body } = await api.call(owner, 'commands/list', args);
+    const denied = status === 403 && typeof body?.code === 'string' && body.code.length > 0 && !('result' in body);
+    const rejected = status === 200 && body.result?.ok === false && !('value' in body.result)
+      && typeof body.result.error?.code === 'string' && body.result.error.code.length > 0;
+    assert.ok(denied || rejected, 'commands/list: expected rejection of malformed target');
+  }
+}
+
+async function membershipChanges(api, users, state, views, group, other, outsider, evidence) {
   const { owner, reader } = users;
   const membership = { groupId: state.groupId, username: api.accounts.reader.username };
   await checkImage(api, reader, group, true);
+  await checkCommands(api, evidence, '3-before', reader, group.id);
   const removed = await api.rpc(owner, 'authGroups/removeMember', membership);
   assert.ok(!removed.memberIds.includes(reader.principal.userId));
   await views.reader.mux.closed(4003);
+  await checkCommands(api, evidence, '3-removed', reader, group.id);
   const continuing = { owner: views.owner, admin: views.admin, outsider: views.outsider };
   await denied(api, reader, 'session/create', { request: { workspaceId: state.groupWorkspaceId } }, 'workspace-not-readable');
   await rejectWrites(api, reader, group.id);
@@ -553,6 +574,7 @@ async function membershipChanges(api, users, state, views, group, other, outside
     const restored = await api.rpc(owner, 'authGroups/addMember', membership);
     assert.ok(restored.memberIds.includes(reader.principal.userId));
     await isolated.reader.mux.closed(4002);
+    await checkCommands(api, evidence, '3-restored', reader, group.id);
   }, ['reader']);
   await marked(api, users.outsider, continuing, outsider);
   await marked(api, owner, continuing, group);
@@ -570,7 +592,7 @@ async function membershipChanges(api, users, state, views, group, other, outside
   }, ['reader']);
 }
 
-export async function sessions(api, markers, settings) {
+export async function sessions(api, markers, settings, evidence) {
   const users = await signIn(api);
   const { owner, reader, admin, outsider } = users;
   const { personalIds, personalPaths } = await personalWorkspaces(api, users);
@@ -600,6 +622,7 @@ export async function sessions(api, markers, settings) {
       await rejectReferenceQueries(api, users[session.role], agentId);
     }
   }
+  await rejectMalformedCommandTargets(api, owner, personal.id, group.id);
   await checkWebSettings(api, users, settings);
   for (const [method, fields] of mutationProbes()) {
     const owned = { request: { ...fields, sessionId: personal.id } };
@@ -656,7 +679,7 @@ export async function sessions(api, markers, settings) {
   await rejectImageSubstitutions(api, users, state);
   await watching(api, users, state, 'live', async views => {
     for (const role of roles) await checkFollow(views[role], state, 'live');
-    await membershipChanges(api, users, state, views, group, other, ownOutsider);
+    await membershipChanges(api, users, state, views, group, other, ownOutsider, evidence);
   });
   await assert.rejects(stat(join(api.root, 'm11-policy-seen')), { code: 'ENOENT' });
   return state;
@@ -669,7 +692,7 @@ export async function defaultReferences(api, state) {
   await rejectReferenceAccess(api, owner, state.groupSessionId);
 }
 
-export async function persisted(api, state, priorRef) {
+export async function persisted(api, state, priorRef, evidence) {
   const users = await signIn(api);
   for (const role of roles) await checkVisibility(api, users[role], role, state, 'cold');
   await checkColdSettings(api, users.owner, priorRef);
@@ -678,6 +701,7 @@ export async function persisted(api, state, priorRef) {
   await rejectImageSubstitutions(api, users, state);
   // The browser should see one named live row alongside the other cold library row.
   await rename(api, users.owner, state.groupSessionId, state.groupTitle);
+  for (const role of roles) await checkCommands(api, evidence, `5-${role}`, users[role], state.groupSessionId);
   const rows = await api.rpc(users.reader, 'sessionAccessRemote/library');
   const shared = state.sessions.filter(session => session.scopeId === state.groupId);
   const library = exactRows(rows, shared, 'mixed live and cold library');

@@ -439,6 +439,47 @@ test("rc.1 session mutations require the current sole writer of the source", asy
 	await check("mine", owner, undefined);
 });
 
+test("command, skill and message feedback directories follow current session read access", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy, owner, members } = await mutationFixture();
+	const reader = { userId: "reader", roles: ["member"] };
+	const admin = { userId: "admin", roles: ["admin"] };
+	const outsider = { userId: "outsider", roles: ["member"] };
+	const check = async (sessionId, principal, readable) => {
+		const args = { request: { sessionId } };
+		for (const [endpoint, payload] of [
+			["commands/list", { agentId: sessionId }],
+			["skills/list", args],
+			["messageFeedback/list", args],
+		]) {
+			const decision = await policy(endpoint, payload, principal);
+			assert.ok(readable ? decision === undefined : decision?.code === "session-not-readable", endpoint);
+		}
+	};
+	for (const principal of [owner, reader, admin]) await check("shared", principal, true);
+	await check("shared", outsider, false);
+	await check("mine", owner, true);
+	for (const principal of [reader, admin, outsider]) await check("mine", principal, false);
+	members.delete("reader");
+	await check("shared", reader, false);
+	members.add("reader");
+	await check("shared", reader, true);
+});
+
+test("commands/execute policy requires the current session writer without executing a command", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy, owner, members } = await mutationFixture();
+	const args = { agentId: "shared", line: "/unused", submittedAttachments: [] };
+	const decide = principal => policy("commands/execute", args, principal);
+	assert.strictEqual(await decide(owner), undefined);
+	for (const userId of ["reader", "admin", "outsider"]) {
+		const principal = { userId, roles: [userId === "admin" ? "admin" : "member"] };
+		assert.ok((await decide(principal))?.code === "not-session-owner");
+	}
+	members.delete("owner");
+	assert.ok((await decide(owner))?.code === "not-session-owner");
+});
+
 test("rc.1 session mutations authorize only the own request.sessionId without aliases or normalization", async t => {
 	if (!await runtimeAvailable(t)) return;
 	const { policy, owner } = await mutationFixture();
@@ -775,11 +816,17 @@ test("status acknowledgments require direct readable targets; question answers r
 		const principal = { userId, roles: [userId === "admin" ? "admin" : "member"] };
 		const mark = args => policy("sessionStatus/mark", args, principal);
 		const answer = args => policy("userQuestions/answer", args, principal);
-		assert.equal((await mark({ sessionId: "shared" }))?.code, userId === "outsider" ? "session-not-readable" : undefined);
-		assert.equal((await answer({ agentId: "shared" })) === undefined, userId === "owner");
-		for (const args of [{}, { request: { agentId: "shared", sessionId: "shared" } }, { agentId: " ", sessionId: " " }]) {
+		const marked = await mark({ sessionId: "shared" });
+		const answered = await answer({ agentId: "shared" });
+		assert.ok(userId === "outsider" ? marked?.code === "session-not-readable" : marked === undefined);
+		assert.ok(userId === "owner" ? answered === undefined : answered?.code === "session-not-writable");
+		for (const args of [
+			{}, { request: { agentId: "shared", sessionId: "shared" } }, { agentId: " ", sessionId: " " },
+			{ agentId: 1, sessionId: 1 },
+			{ agentId: "foreign", sessionId: "foreign", request: { agentId: "shared", sessionId: "shared" } },
+		]) {
 			assert.equal((await mark(args))?.code, "session-not-readable");
-			assert.ok((await answer(args))?.code);
+			assert.equal((await answer(args))?.code, "session-not-writable");
 		}
 	}
 });
