@@ -15,6 +15,10 @@
 
 重命名、分叉、切换模型、发送提示、修改队列和取消运行都要求在执行前仍有写权限。被移出群组后，即使是原创建者也不能再修改该群组的会话。调用这些接口时，请把目标会话 ID 放在 `request.sessionId` 中；只传外层 `sessionId` 会收到 403。
 
+## 查看会话图片
+
+个人会话仅本人可读；群组会话的当前成员和审阅管理员也可查看其中的图片。`session/attachment` 要求完整的图片引用与指定会话的历史记录完全一致，包括分叉继承的历史。仅上传暂存、知道图片 ID 或能读取另一个会话都不够。无权读取和引用不匹配均返回 403。权限撤销会阻止继续传输，但不能收回已送达的图片。
+
 ## 上传与导出
 
 仅会话创建者可上传文件（原始或编码方式）、复制 Markdown 或导出单个会话；群组会话还要求当前仍是成员，管理员对群组会话只有审阅权限。移出群组后不能再导出自己在该群组创建的会话。
@@ -73,6 +77,8 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 **Not a tenant isolation boundary.** M4 filters supported live streams and restricts each pending approval or question to its writer. The M3 disclosure cases are regression tests on `0.3.0-rc.1`. Use separate instances, storage and OS permissions across trust domains. See [SECURITY.md](SECURITY.md).
 
 Renaming, forking, changing the model, sending a prompt, editing the queue and cancelling a run require write access at dispatch. Losing group membership removes that access even for the session creator. API clients must send `request.sessionId`; a flat `sessionId` alone returns 403.
+
+Personal images are owner-only. Current members and auditing admins can view images in shared sessions. `session/attachment` requires the exact image reference in the named session’s history, including any inherited fork history. Staging an upload, knowing its ID or having access to another session is insufficient. Unreadable sessions and unmatched references both return 403. Revocation stops further delivery but cannot recall images already received.
 
 Only the current session writer can upload raw or encoded files, copy Markdown or export a ZIP. Group creators must still be members; auditing admins cannot export shared sessions. While signed in, use `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false` for one log and its referenced attachments. The stock menu and `/export` request a tree; their preflight returns 403 without a download. There is no replacement browser action.
 

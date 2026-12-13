@@ -870,6 +870,307 @@ function beforeHeaders(f) {
 	return barrier;
 }
 
+const imageRef = {
+	attachmentId: "sha256:" + "a".repeat(64), mediaType: "image/png", bytes: 3, width: 80, height: 40,
+	name: "fixture.png", originalDimensions: { width: 160, height: 80 },
+};
+const imageArgs = { request: { sessionId: "shared", attachment: imageRef } };
+const imageWire = {
+	type: "client-request", rpcId: "image-1", method: "session/list", sessionId: "foreign",
+	payload: { args: imageArgs },
+};
+
+async function imageFixture(t, match = 0) {
+	const f = await fixture(t), peer = f.admit("reader");
+	const readable = new Set(["shared", "second"]);
+	const hooks = {}, observations = [], pages = [];
+	const calls = f.calls;
+	calls.disposed = 0;
+	calls.storage = 0;
+	f.providers.sessionAccess.canRead = (principal, id) => principal.userId === "reader" && readable.has(id);
+	f.providers.attachments = { readImage() { calls.storage++; throw new Error("Only the gateway may read storage"); } };
+	f.providers.sessionQuery = {
+		async observeSession(id, options) {
+			observations.push({ id, options });
+			if (hooks.acquire) await hooks.acquire();
+			return {
+				source: "live", header: { id }, cursor: Math.max(0, match), inheritedEventCount: 0,
+				data: {
+					async readEvents(from, to) {
+						pages.push([from, to]);
+						if (from === 128 && hooks.page) await hooks.page();
+						return Array.from({ length: to - from }, (_, i) => {
+							const seq = from + i;
+							return { seq, type: "user/message", data: { content: seq === match
+								? [{ type: "image", attachment: imageRef }] : [] } };
+						});
+					},
+				},
+				[Symbol.dispose]() { calls.disposed++; },
+			};
+		},
+	};
+	for (const key of ["sessionQuery", "attachments"]) f.release[key] = f.ctx.provide(key, f.providers[key]);
+	f.providers.typertGateway.invoke = async invocation => {
+		calls.gateway.push(invocation);
+		if (hooks.native) await hooks.native();
+		if (hooks.failure) throw hooks.failure;
+		return { attachment: invocation.args.request.attachment, data: "YWJj" };
+	};
+	function post(payload = imageWire, options = {}) {
+		return f.mounted("/api/session/attachment", "POST", {
+			peer, headers: { cookie: "dsh_session=reader", "content-type": "application/json" },
+			body: JSON.stringify(payload), ...options,
+		});
+	}
+	async function replace(key) {
+		await f.release[key]();
+		f.ctx.provide(key, { ...f.providers[key] });
+	}
+	t.after(() => assert.equal(calls.storage, 0, "the carrier must not preflight the image store"));
+	return { ...f, peer, readable, hooks, observations, pages, post, replace };
+}
+
+function imageDenied(response) {
+	return refused(response, 403, "POST", "session-not-readable", "This session is not available to the current account.");
+}
+
+async function imageSuccess(response, direct = false) {
+	assert.equal(response.status, 200);
+	assert.equal(response.headers.get("cache-control"), "private, no-store");
+	const body = await response.json();
+	if (direct) assert.ok(typeof body.rpcId === "string" && body.rpcId.length);
+	assert.deepEqual(body, { type: "server-response", rpcId: direct ? body.rpcId : imageWire.rpcId,
+		result: { ok: true, value: { attachment: imageRef, data: "YWJj" } } });
+}
+
+for (const direct of [false, true]) {
+	test(`session/attachment: read-only caller, ${direct ? "direct args" : "wire with outer decoys"}`, async t => {
+		const f = await imageFixture(t, 256);
+		assert.equal(f.providers.sessionAccess.canWrite(f.accounts.get("reader"), "shared"), false);
+		await imageSuccess(await f.post(direct ? imageArgs : imageWire), direct);
+		assert.deepEqual(f.calls.resolve, ["reader"]);
+		assert.deepEqual(f.calls.policy, [{ endpoint: "session/attachment", args: imageArgs, principal: f.accounts.get("reader") }]);
+		assert.equal(f.calls.gateway.length, 1);
+		const invocation = f.calls.gateway[0];
+		assert.equal(invocation.namespace, "session");
+		assert.equal(invocation.method, "attachment");
+		assert.equal(invocation.args, f.calls.policy[0].args);
+		assert.equal(invocation.peer, f.peer);
+		assert.deepEqual(f.observations, [{ id: "shared", options: { projectionMode: "none", signal: invocation.signal } }]);
+		assert.deepEqual(f.pages, [[0, 128], [128, 256], [256, 257]]);
+		assert.equal(f.calls.disposed, 1);
+	});
+}
+
+test("session/attachment: neither decoys nor a recording-only policy grant a missing or unreadable target", async t => {
+	const f = await imageFixture(t);
+	for (const args of [null, {}, imageArgs.request, { args: imageArgs }, { ...imageArgs, agentId: "shared" },
+		{ request: { ...imageArgs.request, sessionId: "foreign" } },
+		{ request: { sessionId: "shared", attachmentId: imageRef.attachmentId } }]) {
+		await imageDenied(await f.post({ ...imageWire, sessionId: "shared", payload: { args } }));
+	}
+	f.providers.sessionAccess.canRead = () => "true";
+	await imageDenied(await f.post());
+	f.providers.sessionAccess.canRead = () => { throw new Error("secret membership"); };
+	await refused(await f.post(), 503);
+	assert.deepEqual(f.observations, []);
+	assert.deepEqual(f.calls.gateway, []);
+});
+
+test("session/attachment: an independent denial or policy failure stops before history", async t => {
+	const f = await imageFixture(t);
+	const remove = f.auth.registerPolicy(() => ({ code: "restricted", message: "Access restricted." }));
+	await refused(await f.post(), 403, "POST", "restricted", "Access restricted.");
+	remove();
+	f.auth.registerPolicy(() => { throw new Error("secret policy"); });
+	await refused(await f.post(), 503);
+	assert.deepEqual(f.observations, []);
+	assert.deepEqual(f.calls.gateway, []);
+});
+
+test("session/attachment: private early refusals for missing login, wrong or expired Peer and unavailable services", async t => {
+	const f = await imageFixture(t);
+	for (const cookie of ["", "dsh_session=missing"]) await refused(await f.post(imageWire, { headers: { cookie } }), 401);
+	await refused(await f.post(imageWire, { peer: f.admit("owner") }), 401);
+	await f.peer.dispose();
+	await refused(await f.post(), 401);
+	await f.release.attachments();
+	await refused(await f.post(), 503);
+	assert.deepEqual(f.observations, []);
+	noDispatch(f.calls);
+});
+
+for (const [key, method] of [["sessionQuery", "observeSession"], ["attachments", "readImage"], ["typertGateway", "invoke"]]) {
+	test(`session/attachment: ${key} must provide ${method}`, async t => {
+		const f = await imageFixture(t);
+		delete f.providers[key][method];
+		await refused(await f.post(), 503);
+		assert.deepEqual(f.observations, []);
+		assert.deepEqual(f.calls.gateway, []);
+	});
+}
+
+test("session/attachment: a readable log must contain the image; query exceptions are not misses", async t => {
+	const f = await imageFixture(t, -1);
+	await imageDenied(await f.post());
+	assert.deepEqual(f.pages, [[0, 1]]);
+	assert.equal(f.observations.length, 1);
+	assert.equal(f.calls.disposed, 1);
+	f.hooks.acquire = () => { throw new Error("secret query"); };
+	await refused(await f.post(), 503);
+	assert.deepEqual(f.calls.gateway, []);
+});
+
+test("session/attachment: keep native failures correlated, not arbitrary infrastructure diagnostics", async t => {
+	const f = await imageFixture(t);
+	for (const [code, message, expected] of [
+		["session/attachment-invalid", "Invalid image.", "Invalid image."],
+		["gateway/internal", "secret backend", "Unable to read image attachment."],
+	]) {
+		f.hooks.failure = new RemoteError(code, message, { reason: "secret" });
+		const response = await f.post();
+		assert.equal(response.status, 200);
+		assert.equal(response.headers.get("cache-control"), "private, no-store");
+		assert.deepEqual(await response.json(), { type: "server-response", rpcId: imageWire.rpcId,
+			result: { ok: false, error: { code, message: expected, details: {} } } });
+	}
+	f.hooks.failure = Object.assign(new Error("secret infrastructure"), { code: "session/attachment-invalid" });
+	await refused(await f.post(), 503);
+	assert.equal(f.calls.gateway.length, 3);
+});
+
+async function pauseImage(f, phase, change, reply = new Reply()) {
+	const barrier = phase === "headers" ? beforeHeaders(f) : gate();
+	if (phase === "login") {
+		const resolve = f.providers.auth.resolveToken;
+		f.providers.auth.resolveToken = async token => {
+			const principal = await resolve(token);
+			await barrier.pause();
+			return principal;
+		};
+	} else if (phase === "policy") f.auth.registerPolicy(barrier.pause);
+	else if (phase !== "headers") f.hooks[phase] = barrier.pause;
+	const pending = f.post(imageWire, { reply });
+	try {
+		assert.equal(await Promise.race([barrier.started, pending.then(() => "finished")]), undefined, `must reach ${phase}`);
+		assert.equal(f.providers.sessionAccess.canRead(f.accounts.get("reader"), "shared"), true);
+		const dispatched = phase === "native" || phase === "headers";
+		assert.equal(f.calls.gateway.length, dispatched ? 1 : 0);
+		assert.equal(f.calls.disposed, dispatched ? 1 : 0);
+		assert.equal(reply.status, undefined);
+		await change(f, f.calls.policy[0]?.args);
+	} finally {
+		barrier.release();
+	}
+	return pending;
+}
+
+for (const [cause, change] of [
+	["session substitution", args => { args.request.sessionId = "second"; }],
+	["image substitution", args => { args.request.attachment = { ...imageRef, name: "renamed" }; }],
+	["nested metadata change", args => { args.request.attachment.originalDimensions.height++; }],
+]) {
+	test(`session/attachment: reject ${cause} by a later policy`, async t => {
+		const f = await imageFixture(t);
+		await imageDenied(await pauseImage(f, "policy", (_, args) => change(args)));
+		assert.deepEqual(f.observations, []);
+		assert.deepEqual(f.calls.gateway, []);
+	});
+}
+
+test("session/attachment: equivalent key order is valid; retained arguments cannot redirect a pending scan", async t => {
+	const f = await imageFixture(t);
+	f.auth.registerPolicy((_, args) => {
+		args.request.attachment = Object.fromEntries(Object.entries(args.request.attachment).reverse());
+	});
+	const response = await pauseImage(f, "acquire", (_, args) => {
+		assert.throws(() => { args.request.attachment.originalDimensions.width++; }, TypeError);
+		assert.throws(() => { args.request.attachment.name = "another.png"; }, TypeError);
+		assert.throws(() => { args.request.sessionId = "second"; }, TypeError);
+		assert.throws(() => { args.request = {}; }, TypeError);
+	});
+	await imageSuccess(response);
+	assert.deepEqual(f.calls.gateway[0].args, imageArgs);
+});
+
+const revokeReader = f => f.readable.delete("shared");
+const expireReader = f => f.accounts.delete("reader");
+function replaceReader(f) {
+	f.connection.disposePeerFor("reader");
+	assert.notEqual(f.admit("reader"), f.peer);
+}
+for (const [phase, cause, status, change] of [
+	["login", "replaced Peer", 401, replaceReader],
+	["login", "changed query", 503, f => f.replace("sessionQuery")],
+	["policy", "expired login", 401, expireReader],
+	["policy", "lost membership", 403, revokeReader],
+	["policy", "changed directory", 503, f => f.replace("authDirectory")],
+	["acquire", "lost membership", 403, revokeReader],
+	["acquire", "replaced Peer", 401, replaceReader],
+	["page", "lost membership", 403, revokeReader],
+	["page", "expired login", 401, expireReader],
+	["page", "changed query", 503, f => f.replace("sessionQuery")],
+	["page", "changed store", 503, f => f.replace("attachments")],
+	["page", "unavailable image reader", 503, f => { delete f.providers.attachments.readImage; }],
+	["page", "changed gateway", 503, f => f.replace("typertGateway")],
+	["native", "lost membership", 403, revokeReader],
+	["native", "expired login", 401, expireReader],
+	["native", "changed store", 503, f => f.replace("attachments")],
+	["headers", "lost membership", 403, revokeReader],
+	["headers", "replaced Peer", 401, replaceReader],
+	["headers", "changed gateway", 503, f => f.replace("typertGateway")],
+]) {
+	test(`session/attachment: ${cause} during ${phase} suppresses delivery`, async t => {
+		const f = await imageFixture(t, 256);
+		const response = await pauseImage(f, phase, change);
+		if (status === 403) await imageDenied(response);
+		else await refused(response, status);
+		const dispatched = phase === "native" || phase === "headers";
+		assert.equal(f.calls.gateway.length, dispatched ? 1 : 0);
+		const observed = dispatched || phase === "acquire" || phase === "page";
+		assert.equal(f.observations.length, observed ? 1 : 0);
+		assert.equal(f.calls.disposed, f.observations.length);
+		if (!dispatched) assert.deepEqual(f.pages, phase === "page" ? [[0, 128], [128, 256]] : []);
+	});
+}
+
+test("session/attachment: membership loss also suppresses an authorized native error", async t => {
+	const f = await imageFixture(t);
+	f.hooks.failure = new RemoteError("session/attachment-invalid", "secret image error", {});
+	await imageDenied(await pauseImage(f, "native", revokeReader));
+	assert.equal(f.calls.gateway.length, 1);
+});
+
+for (const phase of ["acquire", "page", "native"]) {
+	test(`session/attachment: mounted disconnect during ${phase} releases the observation and writes nothing`, async t => {
+		const f = await imageFixture(t, 256), reply = new Reply();
+		assert.equal(await pauseImage(f, phase, () => reply.destroy(), reply), undefined);
+		assert.ok(f.observations[0].options.signal.aborted);
+		assert.equal(f.calls.disposed, 1);
+		assert.equal(f.calls.gateway.length, phase === "native" ? 1 : 0);
+		if (phase !== "native") assert.deepEqual(f.pages, phase === "page" ? [[0, 128], [128, 256]] : []);
+		assert.equal(reply.status, undefined);
+		assert.deepEqual(reply.chunks, []);
+		assert.equal(reply.writableEnded, false);
+	});
+}
+
+test("session/attachment: revocation after headers destroys the response before any image bytes", async t => {
+	const f = await imageFixture(t), reply = new Reply();
+	reply.writeHead = (status, headers) => {
+		Reply.prototype.writeHead.call(reply, status, headers);
+		revokeReader(f);
+	};
+	await f.post(imageWire, { reply });
+	assert.equal(f.calls.gateway.length, 1);
+	assert.equal(reply.status, 200);
+	assert.equal(reply.headers.get("cache-control"), "private, no-store");
+	assert.deepEqual(reply.chunks, []);
+	assert.ok(reply.destroyed);
+	assert.equal(reply.writableEnded, false);
+});
+
 test("a grant lost between dispatch and writeHead suppresses native headers and cancels the response", async t => {
 	const f = await fixture(t), barrier = beforeHeaders(f);
 	let cancelled = false;

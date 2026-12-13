@@ -15,7 +15,7 @@ export function guard(state, role, removed = false) {
     state.workspaceTitle, state.removedTitle);
   for (const session of state.sessions) {
     if (session.scopeId === 'personal' ? session.role !== role : !shared) {
-      forbidden.push(session.id, session.title, session.text);
+      forbidden.push(session.id, session.title, session.text, session.image?.ref.attachmentId);
     }
   }
   const markers = forbidden.filter(Boolean);

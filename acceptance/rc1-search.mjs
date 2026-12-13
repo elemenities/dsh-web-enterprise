@@ -1,15 +1,67 @@
+import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { scopeTarget } from '@deepseek-ai/dsh-scope';
 
+// Metadata-free RGB rows. Each starts with PNG filter 0.
+function png(width, height, rgb) {
+  const stride = 1 + 3 * width;
+  const pixels = Buffer.alloc(stride * height);
+  const color = Buffer.from(rgb);
+  for (let row = 0; row < pixels.length; row += stride) pixels.fill(color, row + 1, row + stride);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  function chunk(name, data) {
+    const bytes = Buffer.alloc(data.length + 12);
+    bytes.writeUInt32BE(data.length);
+    bytes.write(name, 4);
+    data.copy(bytes, 8);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+async function seedImage(store, name, width, height, rgb) {
+  const data = png(width, height, rgb);
+  const ref = await store.saveImage({ data, mediaType: 'image/png', name });
+  const stored = await store.readImage(ref);
+  assert.ok(ref.mediaType === 'image/png' && ref.name === name && ref.width === width && ref.height === height);
+  assert.ok(ref.bytes === data.length && data.equals(stored.data));
+  return { ref, data: data.toString('base64') };
+}
+
 // Scratch overlay only. Append to the real journal without submitting work to a model.
 export function apply(ctx, { personal, group, reader, outsider, triggers }) {
-  const pending = new Map([[personal.id, personal.text], [group.id, group.text]]);
+  const pending = new Map();
   const observers = { owner: personal.id, reader: reader.id, outsider: outsider.id, admin: group.id };
   const tracked = new Set(Object.values(observers));
   const agents = new Map();
   const probes = new Map(Object.values(triggers).map(probe => [probe.title, probe]));
+
+  ctx.inject(['attachments'], async scope => {
+    try {
+      const amber = await seedImage(scope.attachments, 'personal-amber.png', 160, 96, [238, 152, 32]);
+      const teal = await seedImage(scope.attachments, 'group-teal.png', 192, 112, [8, 161, 151]);
+      assert.notEqual(amber.ref.attachmentId, teal.ref.attachmentId);
+      pending.set(personal.id, { text: personal.text, attachment: amber.ref });
+      pending.set(group.id, { text: group.text, attachment: teal.ref });
+      writeFileSync(join(process.env.ROOT, 'image-seeds.json'), JSON.stringify({
+        [personal.id]: amber, [group.id]: teal,
+      }), { mode: 0o600, flag: 'wx' });
+      process.stdout.write('rc1: image seeds ready\n');
+    } catch {
+      process.stdout.write('rc1: image seeds failed\n');
+    }
+  });
 
   ctx.inject(['connection'], scope => {
     const connection = scope.connection;
@@ -34,10 +86,10 @@ export function apply(ctx, { personal, group, reader, outsider, triggers }) {
     if (!tracked.has(agent.id)) return;
     agents.set(agent.id, { agent, lifetime: new AbortController() });
     if (source !== 'startup' || !pending.has(agent.id)) return;
-    const text = pending.get(agent.id);
+    const { text, attachment } = pending.get(agent.id);
     pending.delete(agent.id);
     agent.session.append('user/message', createUserMessage({
-      content: [{ type: 'text', text }], source: { kind: 'user' },
+      content: [{ type: 'text', text }, { type: 'image', attachment }], source: { kind: 'user' },
     }), { surfaceOp: 'append' });
   });
   ctx.on('agent/disposed', ({ agent }) => {

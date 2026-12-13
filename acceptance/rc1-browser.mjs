@@ -11,7 +11,7 @@ const picker = page => dialog(page, /^(选择工作区目录|Select Workspace Di
 const editPath = /^(编辑路径|Edit path)$/
 const access = 'sessionAccessRemote/'
 const editableComposer = page => page.locator('[data-composer-input]:visible[contenteditable="true"]:not([aria-disabled="true"])')
-const groupMarker = state => state.sessions.find(session => session.id === state.groupSessionId).text
+const groupSession = state => state.sessions.find(session => session.id === state.groupSessionId)
 
 // Observe the application's unary calls, including void results. Never record the envelopes.
 async function observe(page, method, action) {
@@ -84,7 +84,17 @@ async function sharedSession(page, panel, state, writable) {
   await row.click()
   await panel.waitFor({ state: 'hidden' })
   await page.locator(`[data-row-key="session:${state.groupSessionId}"][aria-selected="true"]`).waitFor()
-  await page.locator('[data-message-bubble]').filter({ hasText: groupMarker(state) }).first().waitFor()
+  const { text, image: { ref } } = groupSession(state)
+  const bubble = page.locator('[data-message-bubble]').filter({ hasText: text }).first()
+  await bubble.waitFor()
+  const image = bubble.locator('..').locator('[data-message-attachments] button[data-variant="single"]')
+    .getByAltText(ref.name, { exact: true })
+  await image.waitFor()
+  const dimensions = await image.evaluate(async img => {
+    await img.decode()
+    return [img.naturalWidth, img.naturalHeight]
+  })
+  assert.deepEqual(dimensions, [ref.width, ref.height])
 
   // A library row's static 只读 badge is not proof of the composer's actual state.
   const input = page.locator('[data-composer-input]:visible')
@@ -300,7 +310,7 @@ export async function browser(api, state) {
         await createMember(page, panel)
         await evidence(page, 'admin')
       } else if (!noGroups) {
-        check(`${role}: refresh shared library, open target and verify composer`)
+        check(`${role}: refresh shared library, decode journaled image and verify composer`)
         await sharedSession(page, panel, state, role === 'owner')
         if (role === 'reader') {
           await evidence(page, 'reader')
@@ -318,7 +328,9 @@ export async function browser(api, state) {
           assert.equal(fields.writable, true)
           await editableComposer(page).waitFor()
           assert.equal(await page.locator(`[data-row-key="session:${state.groupSessionId}"]`).count(), 0)
-          assert.equal(await page.getByText(groupMarker(state)).count(), 0)
+          const group = groupSession(state)
+          assert.equal(await page.getByText(group.text).count(), 0)
+          assert.equal(await page.getByAltText(group.image.ref.name, { exact: true }).count(), 0)
           await evidence(page, 'revoked-reader')
 
           check('reader: no group library entries after revocation')

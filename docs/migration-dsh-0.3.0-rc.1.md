@@ -200,6 +200,8 @@ index-read projection is unchanged.
 - **M7 — Session mutation authorization.** Require the named source session
   and current writer access for rename, fork, model selection, prompt,
   queue changes and cancellation.
+- **M8 — Session image reads.** Require current read access and an exact
+  image reference in the named session's history.
 
 ## M3 results
 
@@ -338,6 +340,27 @@ return HTTP 403 `not-session-owner`, not a native error inside HTTP 200.
 The writer must still have access immediately before dispatch. Revocation
 does not cancel commands already sent. A fork inherits its source's private
 or group scope. Session creation still supports server-generated IDs.
+
+## M8 image read contract
+
+For `session/attachment`, pass `request.sessionId` and the complete
+`request.attachment` returned in session history. Send `request` as the
+only business argument. Keep the original metadata, including the name
+and original dimensions when present. An ID alone, a staged upload or
+an image from another readable session is not sufficient.
+
+Personal images are available only to the owner. Current group members
+and auditing admins can read shared images. History includes a fork's
+inherited prefix, not its parent's later events or a descendant's log.
+The reference need not be on the current page. Checking a miss can
+require reading the whole session, including on a cold start.
+
+An inaccessible session and an unproven reference both return HTTP 403
+`session-not-readable`. Unavailable authorization or history returns 503.
+Only an authorized native read can return an image error inside HTTP 200.
+Responses are private and not cacheable. Revocation interrupts delivery,
+not work already dispatched or bytes already received. Upload and export
+permissions are unchanged.
 
 Other unary and direct HTTP routes, settings and credential changes, and
 host filesystem permissions need separate review. Non-root deployments

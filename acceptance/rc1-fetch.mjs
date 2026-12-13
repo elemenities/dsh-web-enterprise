@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -109,6 +109,7 @@ async function imageUpload(api, user, sessionId) {
   const normalized = await readFile(objectPath('objects', image.attachmentId.slice(7)));
   assert.equal(image.bytes, normalized.length);
   assert.ok(normalized.equals(png) && image.attachmentId === `sha256:${sha256(normalized)}`, 'wrong normalized image');
+  return image;
 }
 
 function* exportRequests(sessionId) {
@@ -120,15 +121,25 @@ function* exportRequests(sessionId) {
   }
 }
 
-async function rootLog(api, response) {
+async function rootLog(api, response, session) {
   const path = join(api.root, `${randomUUID()}.zip`);
   await writeFile(path, await response.bytes(), { mode: 0o600 });
-  const unzip = (option, ...args) => execFileSync('unzip', [option, path, ...args], { encoding: 'utf8', timeout: 10000 });
+  function unzip(option, ...args) {
+    const { status, stdout } = spawnSync('unzip', [option, path, ...args], { timeout: 10000 });
+    assert.equal(status, 0, `archive extraction failed: ${option}`);
+    return stdout;
+  }
   unzip('-t');
-  const entries = unzip('-Z1').trimEnd().split('\n');
-  // These sessions have no journaled attachments. Staged receipts must not be exported.
-  assert.ok(entries.length === 1 && entries[0] === 'session.v4.jsonl', 'expected only a root log, no subagents/ or staged objects');
-  return unzip('-p', 'session.v4.jsonl');
+  const entries = unzip('-Z1').toString('utf8').replace(/\n$/, '').split('\n');
+  const log = 'session.v4.jsonl';
+  const media = session.image && `media/${session.image.ref.attachmentId}.png`;
+  const expected = media ? [log, media] : [log];
+  assert.ok(entries.length === expected.length && expected.every(name => entries.includes(name)),
+    'archive must contain exactly the root log and its journaled media');
+  if (media) {
+    assert.ok(unzip('-p', media).equals(Buffer.from(session.image.data, 'base64')), 'wrong archived image bytes');
+  }
+  return unzip('-p', log).toString('utf8');
 }
 
 export async function readExports(api, user, state, session) {
@@ -141,7 +152,7 @@ export async function readExports(api, user, state, session) {
       assert.equal((await response.bytes()).length, 0);
       continue;
     }
-    const content = zip ? await rootLog(api, response) : await response.text();
+    const content = zip ? await rootLog(api, response, session) : await response.text();
     assert.ok(content.includes(session.text ?? session.title), 'export missing its own marker or title');
     for (const other of state.sessions) {
       if (other.id === session.id) continue;
@@ -158,8 +169,9 @@ export async function rejectExports(api, user, sessionId, admission) {
 
 export async function writerOperations(api, user, state, session) {
   await uploads(api, user, session.id, true);
-  await imageUpload(api, user, session.id);
+  const staged = await imageUpload(api, user, session.id);
   await readExports(api, user, state, session);
+  return staged;
 }
 
 export async function rejectOperations(api, user, sessionId, admission) {

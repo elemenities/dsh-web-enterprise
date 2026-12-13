@@ -512,6 +512,238 @@ test("rc.1 reads use the dispatched target, including direct-child history", asy
 	assert.equal((await policy("session/rename", { request: { sessionId: "shared" } }, reader)).code, "not-session-owner");
 });
 
+const imageDenial = { code: "session-not-readable", message: "This session is not available to the current account." };
+const plainImage = {
+	attachmentId: `sha256:${"a7".repeat(32)}`,
+	mediaType: "image/png", bytes: 1781, width: 160, height: 96,
+};
+const journalImage = { ...plainImage, name: "journal-probe.png", originalDimensions: { width: 800, height: 480 } };
+
+test("session/attachment admits current readers, not just writers or administrators", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy, owner, members } = await mutationFixture();
+	const reader = { userId: "reader", roles: ["member"] };
+	const admin = { userId: "admin", roles: ["admin"] };
+	const outsider = { userId: "outsider", roles: ["member"] };
+	const decide = (sessionId, principal) => policy("session/attachment", { request: { sessionId, attachment: journalImage } }, principal);
+	assert.deepStrictEqual(await decide("mine", undefined), { code: "unauthenticated", message: "Sign in first." });
+	assert.strictEqual(await decide("mine", owner), undefined);
+	assert.strictEqual(await decide("admin-home", admin), undefined);
+	assert.deepStrictEqual(await decide("mine", admin), imageDenial);
+	assert.deepStrictEqual(await decide("unknown", owner), imageDenial);
+	assert.deepStrictEqual(await decide("shared", outsider), imageDenial);
+	for (const principal of [owner, reader, admin]) assert.strictEqual(await decide("shared", principal), undefined);
+	for (const principal of [reader, owner]) {
+		members.delete(principal.userId);
+		assert.deepStrictEqual(await decide("shared", principal), imageDenial);
+		members.add(principal.userId);
+		assert.strictEqual(await decide("shared", principal), undefined);
+	}
+});
+
+test("session/attachment requires one named request and a complete rc.1 image reference", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy, owner } = await mutationFixture();
+	const decide = args => policy("session/attachment", args, owner);
+	const request = { sessionId: "mine", attachment: journalImage };
+	const args = { request };
+	assert.strictEqual(await decide(args), undefined);
+	for (const mediaType of ["image/png", "image/jpeg", "image/webp", "image/gif"]) {
+		assert.strictEqual(await decide({ request: { ...request, attachment: { ...plainImage, mediaType } } }), undefined);
+	}
+	const invalid = [
+		undefined, null, 1, "", {}, [], Object.assign([], args), Object.create(args),
+		{ request: null }, { request: "mine" }, { request: [] }, { request: Object.assign([], request) },
+		{ request: Object.create(request) }, { request: {} }, { request: { sessionId: "mine" } },
+		{ request: { attachment: journalImage } }, { request: { agentId: "mine", attachment: journalImage } },
+		...[null, "", " \t", 1, false, ["mine"], {}, " mine "].map(sessionId => ({ request: { ...request, sessionId } })),
+		request, { args }, { payload: args }, { payload: { args } }, { result: { value: args } },
+		{ request: { sessionId: "mine", attachmentId: journalImage.attachmentId } },
+		{ sessionId: "mine", request: { ...request, sessionId: "foreign" } },
+		{ sessionId: "foreign", request }, { request, args }, { request, [Symbol()]: 1 },
+	];
+	for (const bad of invalid) assert.deepStrictEqual(await decide(bad), imageDenial);
+	const malformed = [
+		null, [], "image", journalImage.attachmentId, { attachmentId: journalImage.attachmentId },
+		Object.create(journalImage), Object.assign([], journalImage), { ...journalImage, extra: "ignored?" },
+		...[1, "sha256:12", `sha256:${"A".repeat(64)}`, `sha256:${"g".repeat(64)}`, "a".repeat(64)].map(attachmentId => ({ ...journalImage, attachmentId })),
+		{ ...journalImage, mediaType: "image/svg+xml" }, { ...journalImage, mediaType: ["image/png"] },
+		...[null, undefined, 4].map(name => ({ ...journalImage, name })),
+		...[null, undefined, [], { width: 800 }, { height: 480 }, { ...journalImage.originalDimensions, orientation: 1 },
+			Object.create(journalImage.originalDimensions)].map(originalDimensions => ({ ...journalImage, originalDimensions })),
+	];
+	for (const key of Object.keys(plainImage)) {
+		const partial = { ...journalImage };
+		delete partial[key];
+		malformed.push(partial);
+	}
+	for (const key of ["bytes", "width", "height"]) {
+		for (const value of [0, -1, 0.5, "10", Number.MAX_SAFE_INTEGER + 1]) {
+			malformed.push({ ...journalImage, [key]: value });
+			if (key !== "bytes") malformed.push({ ...journalImage, originalDimensions: { ...journalImage.originalDimensions, [key]: value } });
+		}
+	}
+	for (const attachment of malformed) assert.deepStrictEqual(await decide({ request: { ...request, attachment } }), imageDenial);
+});
+
+function imageEvent(attachment = journalImage, seq = 0) {
+	return { seq, type: "user/message", data: { content: [{ type: "image", attachment }] } };
+}
+
+// Assert the lease protocol outside the provider: an internal assertion failure
+// must not be mistaken for an expected 503 from the authorization boundary.
+async function expectHistory(expected, events, {
+	ref = journalImage, cut, ranges = events.length ? [[0, events.length]] : [],
+	signal = new AbortController().signal, check = () => undefined, acquire, read, dispose, beforeQuery = false,
+} = {}) {
+	const { checkImageHistory } = await import("../lib/host/session-attachments.js");
+	const calls = [], reads = [];
+	let leases = 0, releases = 0, snapshots = 0;
+	const query = {
+		async observeSession(id, options) {
+			calls.push({ id, options });
+			acquire?.();
+			leases++;
+			return {
+				source: "live", header: { id: "shared" }, cursor: events.length - 1, inheritedEventCount: 0, ...cut,
+				get events() { snapshots++; return events; },
+				data: {
+					async readEvents(from, to) {
+						reads.push([from, to]);
+						return read ? read(from, to) : events.slice(from, to);
+					},
+				},
+				[Symbol.dispose]() { releases++; dispose?.(); },
+			};
+		},
+	};
+	assert.strictEqual(await checkImageHistory(query, "shared", ref, signal, check), expected);
+	assert.deepStrictEqual(calls, beforeQuery ? [] : [{ id: "shared", options: { projectionMode: "none", signal } }]);
+	if (!beforeQuery) assert.strictEqual(calls[0].options.signal, signal);
+	assert.deepStrictEqual(reads, ranges);
+	assert.strictEqual(releases, leases);
+	assert.strictEqual(snapshots, 0);
+}
+
+test("image history recognizes only declared content fields and completed assistant stream blocks", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const block = { type: "image", attachment: journalImage };
+	const content = [{ type: "text", text: "before" }, block];
+	const message = { content };
+	const stream = [{ type: "chunk", chunk: { type: "block-end", block } }];
+	for (const [type, data] of [
+		["user/message", { content: [{ ...block, offloaded: true }] }],
+		["tool/ptc-dispatch", { content }],
+		...["system/message", "developer/message", "tool/result", "team/message/queued", "assistant/message"].map(type => [type, { message }]),
+		["agent/inbox/spliced", { inserted: [{ content: [] }, message] }],
+		["compaction/summary", { summary: content }], ["compaction/summary", { rawOutput: content }],
+		["assistant/message", { stream }], ["assistant/attempt", { stream }],
+	]) await expectHistory(undefined, [{ seq: 0, type, data }]);
+	const decoys = [
+		["other/event", { content, message, stream }],
+		["user/message", { message, metadata: block, content: [
+			{ type: "text", text: JSON.stringify(block) }, { type: "file", attachment: journalImage },
+			{ type: "tool-call", arguments: { content } }, { nested: block }, { type: "image", attachment: journalImage.attachmentId },
+		] }],
+		["tool/result", { content, message: { content: block } }],
+		["assistant/attempt", { message, stream: [
+			{ type: "chunk", chunk: { type: "block-start", block } },
+			{ type: "other", chunk: { type: "block-end", block } },
+			{ type: "chunk", chunk: { type: "block-end", content } },
+		] }],
+	];
+	await expectHistory(403, decoys.map(([type, data], seq) => ({ seq, type, data })));
+});
+
+test("history compares full references, including optional fields, without digest deduplication", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const reordered = { originalDimensions: { height: 480, width: 800 }, name: journalImage.name, ...plainImage };
+	const renamed = { ...journalImage, name: "another.png" };
+	await expectHistory(undefined, [imageEvent(renamed), imageEvent(reordered, 1)]);
+	await expectHistory(undefined, [imageEvent(plainImage)], { ref: { ...plainImage } });
+	for (const changed of [
+		{ attachmentId: `sha256:${"c3".repeat(32)}` }, { mediaType: "image/jpeg" }, { bytes: 1782 },
+		{ width: 161 }, { height: 97 }, { name: "" }, { name: null }, { name: "another.png" },
+		{ originalDimensions: null }, { originalDimensions: { width: 801, height: 480 } },
+		{ originalDimensions: { width: 800, height: 481 } }, { unrecognized: true },
+	]) await expectHistory(403, [imageEvent({ ...journalImage, ...changed })]);
+	for (const extra of [{ name: "" }, { originalDimensions: journalImage.originalDimensions }]) {
+		const decorated = { ...plainImage, ...extra };
+		await expectHistory(403, [imageEvent(decorated)], { ref: plainImage });
+		await expectHistory(403, [imageEvent(plainImage)], { ref: decorated });
+	}
+});
+
+test("image history reads the inherited prefix and stops at a match or the fixed journal cut", async t => {
+	if (!await runtimeAvailable(t)) return;
+	await expectHistory(403, []);
+	const events = Array.from({ length: 259 }, (_, seq) => ({ seq, type: "user/message", data: { content: [] } }));
+	events[128] = imageEvent(journalImage, 128);
+	await expectHistory(undefined, events, { ranges: [[0, 128], [128, 256]] });
+	await expectHistory(403, events, { cut: { cursor: 127 }, ranges: [[0, 128]] });
+	await expectHistory(403, events, { cut: { source: "prepared", persistedEventCount: 128 }, ranges: [[0, 128]] });
+	await expectHistory(403, events, { cut: { source: "prepared", persistedEventCount: 0 }, ranges: [] });
+	await expectHistory(undefined, events, { cut: { source: "prepared", persistedEventCount: 129 }, ranges: [[0, 128], [128, 129]] });
+	events[127] = imageEvent(journalImage, 127);
+	await expectHistory(undefined, events, { ranges: [[0, 128]] });
+	// Only the inherited row matches, not the fork's own suffix.
+	await expectHistory(undefined, [imageEvent(), events[1]], { cut: { inheritedEventCount: 1 } });
+	// The target has a different image. Neither another log nor an unjournaled object grants access.
+	const staged = { ...plainImage, attachmentId: `sha256:${"4f".repeat(32)}` };
+	await expectHistory(403, events, { ref: staged, ranges: [[0, 128], [128, 256], [256, 259]] });
+});
+
+test("an invalid observation cut or noncontiguous page cannot prove a reference", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const invalid = [-1, -0, 0.5, "0", null, Number.MAX_SAFE_INTEGER + 1];
+	for (const cut of [
+		{ header: { id: "another-log" } }, { source: undefined }, { source: "prepared" },
+		...[-2, -0, 0.5, "0", null, undefined, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1].map(cursor => ({ cursor })),
+		...[...invalid, 2].map(persistedEventCount => ({ source: "prepared", persistedEventCount })),
+		...[...invalid, 2].map(inheritedEventCount => ({ inheritedEventCount })),
+	]) await expectHistory(503, [imageEvent()], { cut, ranges: [] });
+	const first = imageEvent(), next = imageEvent(journalImage, 1);
+	for (const page of [
+		null, { 0: first, 1: next, length: 2 }, [first], [first, next, next], [first, ,], [first, null],
+		[first, first], [next, first], [first, { seq: 2 }], [first, Object.create(next)], [first, {}],
+		[{ ...first, seq: -0 }, next], [first, { seq: "1" }],
+	]) await expectHistory(503, [first, next], { read: () => page });
+});
+
+test("image history rechecks authority on cancellation and failure, and releases every acquired lease", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const events = [imageEvent()];
+	const missing = () => { throw Object.assign(new Error("missing"), { code: "SESSION_QUERY_SESSION_NOT_FOUND" }); };
+	const fail = () => { throw new Error("private storage detail"); };
+	await expectHistory(403, events, { acquire: missing, ranges: [] });
+	await expectHistory(503, events, { acquire: fail, ranges: [] });
+	await expectHistory(503, events, { acquire() { throw new DOMException("interrupted", "AbortError"); }, ranges: [] });
+	for (const failure of [missing, fail]) {
+		await expectHistory(503, events, { read: failure });
+		await expectHistory(503, events, { dispose: failure });
+	}
+	await expectHistory(503, events, { signal: AbortSignal.abort(), beforeQuery: true, ranges: [] });
+	for (const status of [401, 403, 503]) {
+		let denied;
+		const check = () => denied;
+		const revoke = () => { denied = status; };
+		const revokeAndFail = () => { revoke(); fail(); };
+		for (const operation of [revoke, revokeAndFail]) {
+			denied = undefined;
+			await expectHistory(status, events, { check, acquire: operation, ranges: [] });
+			denied = undefined;
+			await expectHistory(status, events, { check, read() { operation(); return events; } });
+		}
+		denied = undefined;
+		await expectHistory(status, events, { check, dispose: revokeAndFail });
+		await expectHistory(status, events, { check, beforeQuery: true, ranges: [] });
+	}
+	const acquiring = new AbortController();
+	await expectHistory(503, events, { signal: acquiring.signal, acquire: () => acquiring.abort(), ranges: [] });
+	const paging = new AbortController();
+	await expectHistory(503, events, { signal: paging.signal, read() { paging.abort(); return events; } });
+});
+
 test("encoded uploads require the sole writer of the direct Agent target", async t => {
 	if (!await runtimeAvailable(t)) return;
 	const { policy, access } = await accessFixture();

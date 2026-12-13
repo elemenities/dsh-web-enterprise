@@ -175,6 +175,24 @@ Logout and disable close connections (1001); membership loss invalidates
 the current view (4003, reload), while a grant requires reconnecting (4002).
 Filtering does not retract information delivered before access changed.
 
+### Reading session images
+
+`POST /api/session/attachment` requires current read access **and** the
+complete image reference in that session's history. Personal sessions are
+owner-only. Current group members and auditing admins may read shared
+images without write access. A fork includes its inherited history, not
+later changes to its parent or the logs of related sessions. A reference
+can still count after the message leaves the visible page.
+
+A staged upload or a matching content digest alone grants nothing.
+Malformed requests, inaccessible sessions and absent references all return
+403 `session-not-readable` to signed-in users without consulting image
+storage. If authorization or history cannot be verified, the request fails
+with 503. Responses use `Cache-Control: private, no-store`. Access is
+rechecked during history reads, before dispatch and through delivery.
+Revocation cannot cancel a storage read already dispatched or retract
+bytes already delivered, including images held in the browser's memory.
+
 ### Uploads and single-session exports
 
 Registered Fetch operations are denied by default, including for admins.

@@ -55,7 +55,7 @@ function install(diag) {
 	diag(`plugin ${pack.integrity}; lock SHA256 runtime ${digest(join(root, 'runtime/package-lock.json'))}, profile ${digest(join(profile, 'pnpm-lock.yaml'))}`);
 }
 
-async function boot(diag, exercise, patch) {
+async function boot(diag, exercise, patch, { waitForImages = false } = {}) {
 	const args = [cli, '--profile', 'web'];
 	if (patch) {
 		const path = join(cwd, 'overlay.json');
@@ -66,7 +66,8 @@ async function boot(diag, exercise, patch) {
 		cwd, env: { ...process.env, DSH_BOOTSTRAP_ADMIN_PASSWORD: accounts.admin.password }, stdio: ['ignore', 'pipe', 'pipe'],
 	});
 	const ready = Promise.withResolvers();
-	let entries = 0;
+	let webOrigin;
+	let imagesReady = !waitForImages;
 	let failure;
 	const fail = message => {
 		failure ??= new Error(message);
@@ -76,10 +77,15 @@ async function boot(diag, exercise, patch) {
 		createInterface({ input }).on('line', raw => {
 			const line = stripVTControlCharacters(raw);
 			if (/(enterprise|auth-local|session-access).*(failed|pending|inactive|did not activate)/i.test(line)) fail('enterprise activation failed');
-			if (/^dsh web: /.test(line)) {
-				if (input !== child.stdout || ++entries !== 1 || !/^dsh web: http:\/\/127\.0\.0\.1:\d+\/login$/.test(line)) return fail('invalid or duplicate web entry');
-				ready.resolve(new URL(line.slice(9)).origin);
-			}
+			if (line === 'rc1: image seeds failed') return fail('image fixture setup failed');
+			if (line === 'rc1: image seeds ready') {
+				if (input !== child.stdout || imagesReady) return fail('unexpected image readiness signal');
+				imagesReady = true;
+			} else if (/^dsh web: /.test(line)) {
+				if (input !== child.stdout || webOrigin || !/^dsh web: http:\/\/127\.0\.0\.1:\d+\/login$/.test(line)) return fail('invalid or duplicate web entry');
+				webOrigin = new URL(line.slice(9)).origin;
+			} else return;
+			if (webOrigin && imagesReady) ready.resolve(webOrigin);
 		});
 	}
 	let stopping = false;
@@ -123,10 +129,9 @@ function client(origin, diag) {
 	async function call(user, method, args = {}) {
 		const rpcId = randomUUID();
 		const res = await request(`/api/${method}`, user, { type: 'client-request', rpcId, method, payload: { args } });
-		const body = await res.json();
+		const body = await res.json().catch(() => { throw new Error(`${method}: invalid response JSON`); });
 		if (res.ok) {
-			assert.equal(body.type, 'server-response');
-			assert.equal(body.rpcId, rpcId);
+			assert.ok(body.type === 'server-response' && body.rpcId === rpcId, `${method}: invalid RPC envelope`);
 		}
 		return { status: res.status, headers: res.headers, body };
 	}
@@ -249,7 +254,7 @@ test('packed rc.1 web profile', async t => {
 	await boot(diag, async api => { state = await sessions(api, markers); }, [
 		{ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
 		{ insert: [{ id: 'm3-search', name: new URL('./rc1-search.mjs', import.meta.url).href, config: markers }] },
-	]);
+	], { waitForImages: true });
 	await boot(diag, async api => {
 		await persisted(api, state);
 		diag('Restart without fixtures: persisted projections and mixed library passed');

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { mkdir, stat } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { connect, guard, protocol } from './rc1-streams.mjs';
 import { events } from './rc1-events.mjs';
 import { blockedRoutes, readExports, rejectExports, rejectHostCapabilities, rejectOperations, writerOperations } from './rc1-fetch.mjs';
 
 const roles = ['owner', 'reader', 'outsider', 'admin'];
+const imageMethod = 'session/attachment';
 const list = (api, user) => api.rpc(user, 'session/list', { _request: {} });
 const create = (api, user, workspaceId, sessionId) =>
   api.rpc(user, 'session/create', { request: { workspaceId, sessionId } });
@@ -21,8 +23,15 @@ async function signIn(api) {
 }
 
 async function denied(api, user, method, args, code) {
-  const { status, body } = await api.call(user, method, args);
+  const { status, headers, body } = await api.call(user, method, args);
   assert.equal(status, 403, `${method}: expected refusal before gateway dispatch`);
+  if (method === imageMethod) {
+    assert.equal(headers.get('cache-control'), 'private, no-store');
+    assert.ok(isDeepStrictEqual(body, {
+      code: 'session-not-readable', message: 'This session is not available to the current account.',
+    }), 'expected opaque image refusal without a gateway result');
+    return;
+  }
   assert.ok(typeof body.code === 'string' && body.code.length > 0 && !('result' in body), method);
   if (code) assert.equal(body.code, code, method);
   if (code === 'not-session-owner') {
@@ -157,14 +166,53 @@ function assertFields(row, session, role) {
   assert.equal(row.writable, role === session.role, `${role}: writer`);
 }
 
-function hasMessage(records, text) {
+function hasMessage(records, session) {
   const messages = records.filter(({ event }) => event.type === 'user/message');
-  return messages.length === 1 && messages[0].event.data.source.kind === 'user'
-    && messages[0].event.data.content.some(part => part.type === 'text' && part.text === text);
+  if (messages.length !== 1) return false;
+  const { source, content } = messages[0].event.data;
+  return source.kind === 'user' && content.some(part => part.type === 'text' && part.text === session.text)
+    && content.some(part => part.type === 'image' && isDeepStrictEqual(part.attachment, session.image.ref));
+}
+
+async function checkImage(api, user, { id: sessionId, image }, visible) {
+  const args = { request: { sessionId, attachment: image.ref } };
+  if (!visible) return denied(api, user, imageMethod, args);
+  const { status, headers, body } = await api.call(user, imageMethod, args);
+  assert.equal(status, 200, 'journaled image read');
+  assert.equal(headers.get('cache-control'), 'private, no-store');
+  assert.ok(body.result?.ok === true, 'expected successful image envelope');
+  const { attachment, data } = body.result.value;
+  assert.ok(isDeepStrictEqual(attachment, image.ref), 'wrong image reference');
+  assert.ok(data === image.data, 'wrong normalized image data');
+  const bytes = Buffer.from(data, 'base64');
+  assert.equal(bytes.length, image.ref.bytes);
+  assert.ok(`sha256:${createHash('sha256').update(bytes).digest('hex')}` === image.ref.attachmentId,
+    'image digest mismatch');
+}
+
+async function rejectImageSubstitutions(api, { owner, reader }, state) {
+  const personal = state.sessions.find(s => s.image && s.scopeId === 'personal');
+  const group = state.sessions.find(s => s.id === state.groupSessionId);
+  const own = state.sessions.find(s => s.role === 'reader' && s.scopeId === 'personal');
+  const attachment = group.image.ref;
+  // The owner may read both logs. Neither that grant nor a known digest is enough.
+  for (const [user, request] of [
+    [reader, { sessionId: group.id, attachment: personal.image.ref }],
+    [owner, { sessionId: group.id, attachment: personal.image.ref }],
+    [owner, { sessionId: personal.id, attachment }],
+    [reader, { sessionId: own.id, attachment }],
+    [owner, { sessionId: randomUUID(), attachment }],
+    [reader, { sessionId: group.id, attachment: { ...attachment, name: 'other.png' } }],
+    [reader, { sessionId: group.id, attachment: { ...attachment, width: attachment.width + 1 } }],
+    [reader, { agentId: group.id, attachment }],
+    [reader, { sessionId: group.id, attachmentId: attachment.attachmentId }],
+  ]) await denied(api, user, imageMethod, { request });
+  await denied(api, reader, imageMethod, { sessionId: group.id, attachment });
 }
 
 async function checkReads(api, user, role, session, visible) {
   const { id: sessionId } = session;
+  await checkImage(api, user, session, visible);
   const requests = {
     'sessionAccessRemote/sessionAccess': { sessionId },
     'session/state': { request: { sessionId } },
@@ -185,7 +233,7 @@ async function checkReads(api, user, role, session, visible) {
       case 'session/wait': assert.equal(result.reason, 'idle'); break;
       case 'session/projections': assert.equal(result.kind, 'sequenced'); break;
       default: {
-        assert.ok(hasMessage(result.records, session.text), `${method}: real marker message`);
+        assert.ok(hasMessage(result.records, session), `${method}: real marker message and image`);
         const lastTitle = result.records.findLast(({ event }) => event.type === 'session/title');
         assert.ok(lastTitle?.event.data.title === session.title, `${method}: title changed`);
         assert.ok(!result.records.some(({ event }) => event.type === 'agent-preset/selected'), 'preset changed on denial');
@@ -319,7 +367,7 @@ async function journal(view, session, activate) {
   assert.ok(opening.type === 'snapshot' && opening.header.id === session.id
     && Number.isSafeInteger(opening.cursor) && Number.isSafeInteger(opening.assistantStream.revision),
   `${view.role}: journal opening`);
-  if (session.text) assert.ok(hasMessage(opening.records, session.text), `${view.role}: missing journal marker`);
+  if (session.text) assert.ok(hasMessage(opening.records, session), `${view.role}: missing journal marker or image`);
   view.logs.set(session.id, stream);
 }
 
@@ -447,6 +495,7 @@ async function liveCreates(api, users, state, views, personal, group, reader, ad
 async function membershipChanges(api, users, state, views, group, other, outsider) {
   const { owner, reader } = users;
   const membership = { groupId: state.groupId, username: api.accounts.reader.username };
+  await checkImage(api, reader, group, true);
   const removed = await api.rpc(owner, 'authGroups/removeMember', membership);
   assert.ok(!removed.memberIds.includes(reader.principal.userId));
   await views.reader.mux.closed(4003);
@@ -490,8 +539,9 @@ export async function sessions(api, markers) {
   await denied(api, reader, 'session/create', { request: { workspaceId: personalIds.owner } }, 'workspace-not-readable');
   const groupName = title('Shared');
   const groupId = await createGroup(api, users, groupName);
-  const personal = { ...markers.personal, role: 'owner', scopeId: 'personal', title: title('Private') };
-  const group = { ...markers.group, role: 'owner', scopeId: groupId, title: title('Conversation') };
+  const seeds = JSON.parse(await readFile(join(api.root, 'image-seeds.json'), 'utf8'));
+  const personal = { ...markers.personal, image: seeds[markers.personal.id], role: 'owner', scopeId: 'personal', title: title('Private') };
+  const group = { ...markers.group, image: seeds[markers.group.id], role: 'owner', scopeId: groupId, title: title('Conversation') };
   const privateFor = role => ({ ...markers[role], role, scopeId: 'personal', title: title(role) });
   const ownReader = privateFor('reader');
   const ownAdmin = privateFor('admin');
@@ -527,7 +577,11 @@ export async function sessions(api, markers) {
   }
   await protocol(api, outsider, guard(state, 'outsider'), ownOutsider.id);
   await events(api, users, state, markers);
-  for (const session of [personal, group, other, ownOutsider, ownAdmin]) {
+  const staged = await writerOperations(api, owner, state, personal);
+  assert.ok(staged.attachmentId !== personal.image.ref.attachmentId && staged.attachmentId !== group.image.ref.attachmentId,
+    'staged image must be distinct from both journaled objects');
+  await denied(api, owner, imageMethod, { request: { sessionId: personal.id, attachment: staged } });
+  for (const session of [group, other, ownOutsider, ownAdmin]) {
     await writerOperations(api, users[session.role], state, session);
   }
   await blockedRoutes(api, [[owner, group.id], [admin, ownAdmin.id]], other.id);
@@ -552,6 +606,7 @@ export async function sessions(api, markers) {
   assert.equal(noTitle.items.length, 0, 'native search matched title-only content');
   api.diag('Native search: bounded below 20 results; hasMore precedes enterprise row filtering.');
   for (const role of roles) await checkVisibility(api, users[role], role, state, 'live');
+  await rejectImageSubstitutions(api, users, state);
   await watching(api, users, state, 'live', async views => {
     for (const role of roles) await checkFollow(views[role], state, 'live');
     await membershipChanges(api, users, state, views, group, other, ownOutsider);
@@ -562,6 +617,7 @@ export async function sessions(api, markers) {
 export async function persisted(api, state) {
   const users = await signIn(api);
   for (const role of roles) await checkVisibility(api, users[role], role, state, 'cold');
+  await rejectImageSubstitutions(api, users, state);
   // The browser should see one named live row alongside the other cold library row.
   await rename(api, users.owner, state.groupSessionId, state.groupTitle);
   const rows = await api.rpc(users.reader, 'sessionAccessRemote/library');
