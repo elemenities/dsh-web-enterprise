@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { connect, guard, protocol } from './rc1-streams.mjs';
 import { events } from './rc1-events.mjs';
+import { blockedRoutes, readExports, rejectExports, rejectOperations, writerOperations } from './rc1-fetch.mjs';
 
 const roles = ['owner', 'reader', 'outsider', 'admin'];
 const list = (api, user) => api.rpc(user, 'session/list', { _request: {} });
@@ -125,32 +126,10 @@ async function namedCreation(api, users, personalIds, group, groupWorkspaceId) {
   return { id, role, scopeId: 'personal', title: title('Claim') };
 }
 
-async function upload(api, user, sessionId, allowed) {
-  const body = randomBytes(32);
-  const hash = createHash('sha256').update(body).digest('hex');
-  const object = join(process.env.DSH_HOME, 'attachments', 'v1', 'file-objects', hash.slice(0, 2), hash);
-  const url = new URL('/api/session/uploadFileBinary', api.origin);
-  url.searchParams.set('sessionId', sessionId);
-  const response = await fetch(url, {
-    method: 'POST', headers: { cookie: user.cookie, origin: api.origin, 'content-type': 'application/octet-stream' },
-    body, redirect: 'error', signal: AbortSignal.timeout(10_000),
-  });
-  const result = await response.json();
-  if (allowed) {
-    assert.equal(response.status, 200);
-    assert.ok(result.ok && result.value.receiptId && result.value.file.attachmentId === `sha256:${hash}`);
-    assert.equal((await stat(object)).size, body.length);
-  } else {
-    assert.equal(response.status, 403);
-    assert.equal(result.code, 'forbidden');
-    await assert.rejects(stat(object), { code: 'ENOENT' });
-  }
-}
-
 async function rejectWrites(api, user, sessionId) {
   await denied(api, user, 'session/rename', { request: { sessionId, title: 'Rejected rename' } }, 'not-session-owner');
   await denied(api, user, 'session/fork', { request: { sessionId } }, 'not-session-owner');
-  await upload(api, user, sessionId, false);
+  await rejectOperations(api, user, sessionId);
 }
 
 function assertFields(row, session, role) {
@@ -387,7 +366,7 @@ async function marked(api, user, views, session) {
   }
 }
 
-async function liveCreates(api, users, state, views, personal, group, reader, outsider) {
+async function liveCreates(api, users, state, views, personal, group, reader, admin, outsider) {
   const committed = [];
   async function discover(session) {
     committed.push(session);
@@ -424,6 +403,7 @@ async function liveCreates(api, users, state, views, personal, group, reader, ou
   const other = { id: sessionId, role: 'reader', scopeId: state.groupId, title: title('Member') };
   state.sessions.push(other);
   await discover(other);
+  await createNamed(admin);
   // This is always the outsider's own positive sentinel, regardless of who
   // won the named-create race. No sleep can prove exclusion on a live source.
   await createNamed(outsider);
@@ -461,6 +441,7 @@ async function membershipChanges(api, users, state, views, group, other, outside
     await renamed(api, users, continuing, group, group.title);
     await marked(api, owner, continuing, group);
     const own = state.sessions.find(s => s.role === 'reader' && s.scopeId === 'personal');
+    await writerOperations(api, reader, state, own);
     await marked(api, reader, isolated, own);
     const restored = await api.rpc(owner, 'authGroups/addMember', membership);
     assert.ok(restored.memberIds.includes(reader.principal.userId));
@@ -471,10 +452,13 @@ async function membershipChanges(api, users, state, views, group, other, outside
   await checkVisibility(api, reader, 'reader', state, 'restored');
   await watching(api, users, state, 'restored', async restored => {
     await checkFollow(restored.reader, state, 'restored');
+    await writerOperations(api, reader, state, other);
+    await rejectWrites(api, reader, group.id);
     const logout = await api.request('/api/auth/logout', reader, {});
     assert.ok(logout.ok);
     await restored.reader.mux.closed(1001);
     assert.equal((await api.request('/', reader)).status, 401);
+    await rejectOperations(api, reader, other.id, { status: 401 });
   }, ['reader']);
 }
 
@@ -490,18 +474,23 @@ export async function sessions(api, markers) {
   const group = { ...markers.group, role: 'owner', scopeId: groupId, title: title('Conversation') };
   const privateFor = role => ({ ...markers[role], role, scopeId: 'personal', title: title(role) });
   const ownReader = privateFor('reader');
+  const ownAdmin = privateFor('admin');
   const ownOutsider = privateFor('outsider');
   const state = {
     personalIds, personalPaths, groupId, groupName, groupPath: join(api.root, 'work', 'shared-workspace'),
     workspaceTitle: title('Workspace'), removedTitle: title('While removed'),
     groupSessionId: group.id, groupTitle: group.title,
-    sessions: [personal, group, ownReader, ownOutsider],
+    sessions: [personal, group, ownReader, ownAdmin, ownOutsider],
   };
   const other = await watching(api, users, state, 'fresh', views =>
-    liveCreates(api, users, state, views, personal, group, ownReader, ownOutsider));
+    liveCreates(api, users, state, views, personal, group, ownReader, ownAdmin, ownOutsider));
   await protocol(api, outsider, guard(state, 'outsider'), ownOutsider.id);
   await events(api, users, state, markers);
-  await upload(api, owner, group.id, true);
+  for (const session of [personal, group, other, ownOutsider, ownAdmin]) {
+    await writerOperations(api, users[session.role], state, session);
+  }
+  await blockedRoutes(api, [[owner, group.id], [admin, ownAdmin.id]], other.id);
+  await rejectOperations(api, outsider, randomUUID());
   const groupRequest = { request: { workspaceId: state.groupWorkspaceId } };
   await denied(api, admin, 'session/create', groupRequest, 'workspace-read-only');
   await denied(api, outsider, 'session/create', groupRequest, 'workspace-not-readable');
@@ -541,4 +530,7 @@ export async function persisted(api, state) {
   await watching(api, users, state, 'cold', async views => {
     for (const role of roles) await checkFollow(views[role], state, 'cold');
   });
+  const group = state.sessions.find(session => session.id === state.groupSessionId);
+  await readExports(api, users.owner, state, group);
+  await rejectExports(api, users.reader, group.id);
 }

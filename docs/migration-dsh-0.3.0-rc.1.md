@@ -1,9 +1,10 @@
 # Migration Architecture — DeepSeek Harness 0.3.0-rc.1
 
-Status: M3 runtime and browser acceptance complete. **Multi-tenant release
-blocked:** live streams exposed synthetic private and group messages to a
-nonmember. See [M4 release gate](#m4-release-gate). Source citations refer
-to the pinned Harness tree; the M3 results use the published CLI.
+Status: M4 covers the M3 live-stream disclosures. M5 restricts uploads and
+single-session exports to current writers. Neither milestone establishes
+tenant isolation. Use separate instances, storage and OS permissions across
+trust domains. Source citations refer to the pinned Harness tree; acceptance
+uses the published CLI.
 
 ## Baseline pin
 
@@ -187,8 +188,11 @@ index-read projection is unchanged.
   pass, 1 environment skip outside a dsh profile); independently
   security-reviewed twice (all findings fixed or explicitly residual).
 - **M3 — Packed web profile and browser acceptance (done).** See below.
-- **M4 — Per-frame stream visibility (open, release blocker).** Enforce
-  visibility without breaking owner-peer approval and question delivery.
+- **M4 — Per-frame stream visibility (done).** Enforce subscription and
+  delivery permissions, including per-event writer settlement.
+- **M5 — Writer-only uploads and single-session exports.** Deny unreviewed
+  registered Fetch operations and require the current writer for both
+  upload transports, Markdown and root-only ZIP.
 
 ## M3 results
 
@@ -223,15 +227,13 @@ version exemption. No Harness changes, model credentials or model calls.
   sidebar, not independently from each of the other two slot locations.
   Admin, directory and reader screenshots were inspected in scratch storage.
 
-## Reproduce M3
+## Reproduce acceptance
 
-Run in Bash from the checkout with npm, network access and Chromium's
-system libraries. All installs and profile data are private to this run.
-The runner reports the tarball's SHA-512 integrity and both lockfile
-SHA-256 digests; the profile lock references the temporary tarball path.
-The observed run used the Playwright Chromium download unpacked with
-`unzip` and `RC1_CHROMIUM` pointing at `chrome-linux/chrome` after the
-installer stalled during extraction. The standard installer is shown here.
+Run on Linux x64 in Bash from the checkout with npm, curl, unzip, network
+access and Chromium's system libraries. The private runtime provides the
+`@deepseek-ai/*` peers. The plugin declares both `ws` and `zod` as direct
+dependencies. The runner reports the tarball's SHA-512 integrity and both
+lockfile SHA-256 digests; the profile lock references the temporary tarball.
 
 ```bash
 (
@@ -254,25 +256,25 @@ export PATH="$ROOT/node/node_modules/node-linux-x64/bin:$PATH"
 npm install --prefix "$ROOT/runtime" --no-audit --no-fund --save-exact \
   @deepseek-ai/dsh@0.3.0-rc.1 pnpm@11.28.5 ws@8.21.3 playwright@1.56.1
 export PATH="$ROOT/runtime/node_modules/.bin:$PATH"
-playwright install chromium
+curl -fsSL https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1194/chromium-linux.zip -o "$ROOT/tmp/chromium.zip"
+unzip -q "$ROOT/tmp/chromium.zip" -d "$ROOT/chrome"
+export RC1_CHROMIUM="$ROOT/chrome/chrome-linux/chrome"
 export CLI="$ROOT/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js"
 mkdir "$ROOT/runtime/check"
 cp -R "$PLUGIN"/{package.json,cordis.patch.yml,lib,test,acceptance} "$ROOT/runtime/check/"
 cd "$ROOT/runtime/check"
-node --test --test-reporter=spec test/{admission,auth-smoke,smoke}.test.mjs
+node --test --test-reporter=spec test/{admission,auth-smoke,smoke,stream-access,fetch-access}.test.mjs
 node --test --test-reporter=spec acceptance/rc1.mjs
 RUN
-# Inspect the synthetic admin, picker and reader captures before cleanup.
-printf 'Screenshots: %s/{admin,picker,reader}.png\n' "$ROOT"
+printf 'Screenshots: %s/{admin,picker,reader,revoked-reader}.png\n' "$ROOT"
 read -r -p 'Press Enter to delete the scratch tree. '
 )
 ```
 
-## M4 release gate
+## M4 stream acceptance
 
-The M3 runner records stream visibility separately from its functional
-assertions. **A passing M3 test does not mean stream isolation.** An
-authenticated outsider observed all four leaks:
+M3 recorded the following disclosures to an authenticated outsider. M4
+turns each one into a failing regression assertion if it recurs:
 
 | Endpoint | Observed outside the authorized group |
 |---|---|
@@ -281,12 +283,29 @@ authenticated outsider observed all four leaks:
 | `session/follow` | Private and group snapshots with synthetic message bodies |
 | `$events` | Private ID, owner's path and message marker during creation |
 
-The stock sidebar showed foreign workspaces. Initial session restoration
-also attempted forbidden creates (403); requests in flight during sign-out
-could return 401 or fail to fetch. The runner reports these separately
-from client activation errors. Do not relax write checks to silence them.
-M4 must cover subscriptions, initial snapshots, later events and changes
-in membership. Until then, keep different trust domains on separate
-instances and storage. Non-root deployments and a broader client transport
-migration were not tested. The missing `.agents/` specifications remain
-unavailable; recheck this record if they surface.
+M4 checks opening, snapshots and live delivery. It correlates each answer
+to the offering Peer, `clientId` and `eventId` and tests writer-only
+settlement, concurrent events and replay refusal. Revocation closes the
+socket (1001); membership loss forces reload (4003), and grants require
+reconnection (4002). The browser checks include the revoked reader's view.
+
+## M5 upload and export contract
+
+Only a session's current writer may stage a binary file or image, stage
+an encoded file via `fileUploads/upload`, copy Markdown or download a ZIP.
+The creator must still belong to the group for group sessions. Reading
+or auditing another member's conversation is insufficient. Use an
+authenticated `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false`
+for one log plus its referenced attachments. The stock menu and `/export`
+request a tree; the preflight is refused with 403, not silently narrowed.
+
+Unreviewed registered Fetch operations are blocked for all roles. This
+includes file previews, changes summaries/diffs, related desktop actions,
+chat import and some plugin images. The packed profile checks actual
+registrations, stages fresh synthetic files, verifies storage and inspects
+the ZIP root rather than treating a missing route as proof of denial.
+
+The allowlist is not a policy for direct WebServer routes such as
+`/open-in-app/*`, general unary RPC, settings or the host filesystem.
+Non-root deployments and a broader client transport migration were not
+tested. The missing `.agents/` specifications remain unavailable.

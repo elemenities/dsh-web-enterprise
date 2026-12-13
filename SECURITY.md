@@ -3,9 +3,10 @@
 This document describes the security architecture of the enterprise plugin,
 including the authorization model, known gaps, and mitigations.
 
-**Release blocker on 0.3.0-rc.1:** authenticated users can receive other users'
-private messages through live streams. Do not share an instance across trust
-boundaries. See [Stream RPC](#stream-rpc).
+**Do not share an instance across trust boundaries.** The rc.1 acceptance
+profile tests specific conversations, streams, uploads and exports, not
+general isolation of host actions or the filesystem. Use separate instances,
+storage and OS permissions for each trust domain.
 
 ## Authentication
 
@@ -107,31 +108,12 @@ the route handler; the carrier threads it through the request (a WeakMap side
 table) and dispatch reuses that exact Peer — one request never mints a second
 identity, and an admitted Peer aborted by revocation is refused 401.
 
-Remote event results (`$events/result`, approval/question replies) dispatch
-through the gateway's registered RPC interceptor with the admitted Peer, not
-the public `invoke()` path: the interceptor is the only branch that checks
-the result's Peer against the subscribed stream's Peer, so replies can
-complete the forwarded-event waterfall. The carrier forwards the inner
-business payload (`{args: {...}}`) the gateway's strict parser expects, not
-the client-request envelope, and verifies the wire method matches the
-endpoint. Peer equality proves stream ownership, not enterprise session
-access: rc.1 delivers every pending waterfall to every answering owner
-stream, and the public pending-event metadata carries no eventId, so the
-target of a specific answer cannot be resolved. Settlement is therefore
-fail-closed: while any forwarded event is unsettled the carrier refuses
-unless the enterprise event-answer policies are registered and every one
-abstains for the principal, checked against every candidate target with a
-single policy snapshot (a provider unloading mid-decision refuses rather
-than admitting on a stale set). Answers are consequential writes: only the
-sole writer of the target Session may settle them (canWrite, not canRead),
-so group readers and auditing administrators cannot answer another user's
-approval or question. An unloaded or missing provider is a refusal, never
-an admission. Known availability tradeoff: with any unrelated pending
-event, every user's settlement is refused until the table drains — the
-conservative choice given the missing eventId correlation.
-rc.1 exposes no `/api/respond` route, so the session-access RPC policy
-leaves that nonexistent endpoint ungated rather than inventing a target it
-cannot resolve from the targetless client-response envelope.
+For approvals and questions, the carrier correlates an offered event to
+the admitted Peer, `clientId` and `eventId`. Only the current writer of
+that event's session can answer. The gateway interceptor also checks the
+subscribed Peer. A different pending event no longer blocks settlement;
+wrong-stream, stale and replayed answers are refused. A reader or auditing
+administrator does not acquire write authority from seeing a conversation.
 
 ### Business-argument normalization (fixed)
 
@@ -146,41 +128,51 @@ business-object fallback, and a conflicting outer field.
 
 ### Stream RPC
 
-`/api/remote.mux` requires a valid login. Logout and account disable closed
-live connections with code 1001 in rc.1 acceptance. Admission and revocation
-do not authorize individual subscriptions or frames. With synthetic data,
-an authenticated nonmember received:
+M3 demonstrated that login alone let nonmembers receive private workspace
+paths and IDs, session projections, messages and creation events. M4 tests
+those cases against the enterprise `/api/remote.mux`: it checks subscriptions
+and filters initial and live delivery for `workspace/follow`, `session/control`,
+`session/follow` and `$events`. Unrecognized stream operations are refused.
+Logout and disable close connections (1001); membership loss invalidates
+the current view (4003, reload), while a grant requires reconnecting (4002).
+Filtering does not retract information delivered before access changed.
 
-| Stream | Data exposed |
-|---|---|
-| `workspace/follow` | Other users' personal and group workspaces and session IDs |
-| `session/control` | Private and group session projections |
-| `session/follow` | Private and group snapshots including message text |
-| `$events` | A private session ID, workspace path and message text during creation |
+### Uploads and single-session exports
 
-The outsider did not need to know the private session ID in advance.
-`trustedHosts`, reverse proxies, list filtering and disabled UI controls
-do not isolate authenticated users on one instance. Until subscriptions
-and delivery enforce visibility, use separate instances with separate
-storage and filesystem permissions for different trust domains.
+Registered Fetch operations are denied by default, including for admins.
+Both the mounted and shared handlers require the authenticated user's
+current Peer and a fresh writer decision. Each allowed request has exactly
+one nonblank `sessionId`; duplicate or unexpected query keys are refused.
 
-### Fetch routes (fixed: authenticated, write-authorized, single-target)
+| Method and path | Additional query keys | Scope |
+|---|---|---|
+| `POST /api/session/uploadFileBinary` | Optional `name`, `mediaType` | Raw file or image for this session |
+| `GET`, `HEAD` `/api/session.markdown` | None | This transcript |
+| `GET`, `HEAD` `/api/session.export` | Optional `includeDescendants=false` | This log and its referenced attachments |
 
-Registered fetch routes (e.g. `dsh-client-file-upload`'s
-`/api/session/uploadFileBinary`) dispatch AFTER principal resolution inside
-the principal scope (`authorizeFetchRoute` in
-`lib/host/connection-enterprise.js`): a request without a valid session
-receives 401 before any route handler runs, and a route naming a target
-`sessionId` in its query string must pass `sessionAccess.canWrite` for the
-caller or receives 403 — closing the staged-upload bypass where any
-authenticated user could write to a session they cannot write. Duplicate
-`sessionId` parameters are rejected 403 before dispatch: handlers parse the
-query with `Object.fromEntries` (last value wins, e.g. the session-log
-export route), so authorizing the first value would split-brick the target.
-A route with no resolvable target dispatches unchanged (its handler
-validates on its own terms) only if `sessionAccess` is present; a missing
-service returns 503 before dispatch. On rc.1 the webserver admission
-layer enforces the session fence one level up as well.
+The separate `POST /api/fileUploads/upload` JSON RPC uses only the direct
+`payload.args.agentId`. It does not accept a query target or nested alias.
+For either transport, personal sessions require their creator; a group
+session requires its creator to be a current member, not an auditing admin.
+Authority is rechecked before dispatch, before headers and during delivery.
+Loss of authority interrupts an active response. It cannot undo storage
+already admitted or recall delivered bytes. Responses are private and not
+cacheable.
+
+For a ZIP, sign in and request
+`GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false`.
+The stock menu and `/export` ask for descendants; their HEAD preflight
+returns 403. No automatic downgrade or replacement download is provided.
+
+A writable ID does not authorize an arbitrary file path. `/api/file`,
+`/api/changes.summary`, `/api/changes.diff`, `/api/changes.open`,
+`/api/present.host`, `/api/present.open`, `/api/plugin-manager/detail-file`
+and both `/api/deepseek-chat-import/{archive,account}` operations are
+blocked when registered. Expect lost preview bytes, change views, related
+desktop actions, chat import and some plugin imagery. New registered routes
+need explicit review. Direct WebServer routes (including `/open-in-app/*`),
+other unary methods, settings and OS filesystem permissions are separate
+surfaces, not protected by this allowlist.
 
 ## Trust model
 
@@ -189,18 +181,13 @@ layer enforces the session fence one level up as well.
 - **trustedHosts**: configured hosts are added to the trust set. Entries must be
   valid `host:port` authorities.
 - **Origin check**: when an `Origin` header is present, it must match the request
-  `Host` under the same scheme. Cross-site requests (`Sec-Fetch-Site: cross-site`)
+  `Host` authority. Cross-site requests (`Sec-Fetch-Site: cross-site`)
   are always rejected.
 
 ## Dependencies
 
-- `zod` (^4.6.6): schema validation for RPC arguments and session cookies; the
-  range tracks the dsh 0.3.0 line, which pins `zod@4.6.6`.
-
-`zod` is the plugin's only declared runtime dependency. It resolves through
-the installed tree: dsh symlinks this package under its profile `node_modules`,
-and rc.1's own `@deepseek-ai/*` packages pin `zod@4.6.6`, so the plugin and
-the runtime share one zod major line.
+The plugin declares `ws` (^8.21.3) for WebSockets and `zod` (^4.6.6) for
+validation. Harness supplies the `@deepseek-ai/*` peer dependencies.
 
 ## References
 

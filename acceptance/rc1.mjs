@@ -13,6 +13,7 @@ import { stripVTControlCharacters } from 'node:util';
 import WebSocket from 'ws';
 import { sessions, persisted } from './rc1-sessions.mjs';
 import { triggers } from './rc1-events.mjs';
+import { rejectOperations } from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
 
 const { ROOT: root, PLUGIN: plugin, CLI: cli, DSH_HOME: home } = process.env;
@@ -127,7 +128,7 @@ function client(origin, diag) {
 			assert.equal(body.type, 'server-response');
 			assert.equal(body.rpcId, rpcId);
 		}
-		return { status: res.status, body };
+		return { status: res.status, headers: res.headers, body };
 	}
 	async function rpc(user, method, args) {
 		const { status, body } = await call(user, method, args);
@@ -164,10 +165,13 @@ async function deniedSocket(ws, status) {
 	assert.equal(response.statusCode, status);
 }
 
-async function admission({ origin, request, login, rpc, call, socket, stream }) {
+async function admission(api) {
+	const { origin, request, login, rpc, call, socket, stream } = api;
+	const revoked = user => rejectOperations(api, user, randomUUID(), { status: 401 });
 	assert.equal((await request('/login')).status, 200);
 	assert.deepEqual(await (await request('/api/auth/session')).json(), { authenticated: false });
 	for (const path of ['/', '/api/session/list']) assert.equal((await request(path)).status, 401);
+	await revoked();
 	const foreign = 'https://untrusted.invalid';
 	const [untrusted] = await once(get(origin, { headers: { host: 'untrusted.invalid' }, signal: AbortSignal.timeout(5000) }), 'response');
 	untrusted.resume();
@@ -175,6 +179,7 @@ async function admission({ origin, request, login, rpc, call, socket, stream }) 
 	assert.equal((await request('/', null, undefined, { origin: foreign })).status, 403);
 	assert.equal((await request('/api/auth/login', null, { username: 'admin', password: password() })).status, 401);
 	const admin = await login(accounts.admin);
+	await rejectOperations(api, admin, randomUUID(), { status: 403, origin: foreign });
 	const redirect = await request('/login', admin);
 	assert.equal(redirect.status, 302);
 	assert.equal(redirect.headers.get('location'), '/');
@@ -196,6 +201,7 @@ async function admission({ origin, request, login, rpc, call, socket, stream }) 
 	});
 	assert.equal((await request('/', admin)).status, 401);
 	await deniedSocket(socket(admin), 401);
+	await revoked(admin);
 	const fresh = await login(accounts.admin);
 	await stream(fresh, '$events', {}, value => assert.equal(value.type, 'ready'));
 	const update = disabled => rpc(fresh, 'authAdmin/updateUser', { userId: member.principal.userId, patch: { disabled } });
@@ -206,18 +212,19 @@ async function admission({ origin, request, login, rpc, call, socket, stream }) 
 		assert.equal((await closed)[0], 1001);
 	});
 	assert.equal((await request('/', member)).status, 401);
+	await revoked(member);
 	assert.equal((await request('/', fresh)).status, 200);
 	await update(false);
 	assert.equal((await request('/', member)).status, 401);
+	await revoked(member);
 	await login(accounts.reader);
 }
 
-async function withoutAccess({ login, request, socket }) {
-	const user = await login(accounts.owner);
-	for (const path of ['/api/session/list', '/api/session/uploadFileBinary?sessionId=unknown']) {
-		assert.equal((await request(path, user, {})).status, 503);
-	}
-	await deniedSocket(socket(user), 503);
+async function withoutAccess(api) {
+	const user = await api.login(accounts.owner);
+	assert.equal((await api.request('/api/session/list', user, {})).status, 503);
+	await rejectOperations(api, user, randomUUID(), { status: 503 });
+	await deniedSocket(api.socket(user), 503);
 }
 
 test('packed rc.1 web profile', async t => {
@@ -226,10 +233,10 @@ test('packed rc.1 web profile', async t => {
 	await boot(diag, admission);
 	diag('HTTP authentication, admin permissions, mux and revocation passed');
 	await boot(diag, withoutAccess, [{ id: 'session-access', disabled: true }]);
-	diag('Missing access provider: protected RPC, upload and mux refused');
+	diag('Missing access provider: protected RPC, uploads, exports and mux refused');
 	const marker = () => ({ id: randomUUID(), text: `marker${randomBytes(10).toString('hex')}` });
 	const markers = {
-		personal: marker(), group: marker(), reader: { id: randomUUID() }, outsider: { id: randomUUID() },
+		personal: marker(), group: marker(), reader: { id: randomUUID() }, outsider: { id: randomUUID() }, admin: { id: randomUUID() },
 		triggers: triggers(),
 	};
 	let state;

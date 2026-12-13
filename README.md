@@ -1,19 +1,27 @@
 # web-enterprise — 给你的 DeepSeek Harness 装上企业级门禁
 
-> **请勿跨信任边界部署。** 在 `0.3.0-rc.1` 上，已登录的非群组成员可通过实时流看到他人的工作区路径、会话 ID 和消息正文。请为需要隔离的用户或团队使用独立实例和存储。详见 [SECURITY.md](SECURITY.md)。
+> **请勿跨信任边界部署。** M4 已在 `0.3.0-rc.1` 的验收场景中阻止 M3 发现的实时流泄露，但这不等于租户隔离。不同信任域应使用独立实例、存储和操作系统文件权限。详见 [SECURITY.md](SECURITY.md)。
 
 ## 为什么需要它
 
 **web-enterprise** 在 `web` 配置中用本地账号登录替代原生令牌登录，无需修改 dsh 源码。
 
 - 本地账号使用 scrypt 密码哈希和 Cookie 会话，支持撤销登录、停用用户和角色管理。
-- 每个账号有独立的 Personal Workspace 目录。会话列表、搜索结果和群组会话库按权限过滤；这不代表实时流已隔离。
+- 每个账号有独立的 Personal Workspace 目录。会话列表、搜索结果、群组会话库及受支持的实时流按权限过滤。审批和提问按事件校验，仅当前可写者可答复。
 - 群组成员可创建自己的会话，只有会话创建者可写。管理员可只读查看群组会话。
 - 在「设置 → 企业管理」中查看当前账户、群组会话或进入管理后台。
 
+## 上传与导出
+
+仅会话创建者可上传文件（原始或编码方式）、复制 Markdown 或导出单个会话；群组会话还要求当前仍是成员，管理员对群组会话只有审阅权限。移出群组后不能再导出自己在该群组创建的会话。
+
+登录后可通过 `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false` 下载该会话日志及其引用的附件。原生导出菜单和 `/export` 会请求包含子会话的压缩包，预检返回 403，不会下载。插件不替换这些浏览器操作。
+
+未审核的注册 Fetch 路由对所有人禁用，包括文件预览、变更摘要与差异、相关桌面打开操作、聊天导入和部分插件图片。独立的 WebServer 路由（如 `/open-in-app/*`）、其他 RPC 和主机文件系统不在这项限制的覆盖范围内。
+
 ## 从本地源码包安装
 
-实测版本为 `dsh 0.3.0-rc.1`，要求 Node.js `^24.22.3 || >=26.13.1`。以下命令会修改当前 `web` 配置；如只需测试，请使用[一次性验收环境](docs/migration-dsh-0.3.0-rc.1.md#reproduce-m3)。
+实测版本为 `dsh 0.3.0-rc.1`，要求 Node.js `^24.22.3 || >=26.13.1`。以下命令会修改当前 `web` 配置；如只需测试，请使用[一次性验收环境](docs/migration-dsh-0.3.0-rc.1.md#reproduce-acceptance)。
 
 在仓库根目录运行：
 
@@ -41,7 +49,7 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 
 - `cordis.patch.yml` 禁用原生 `connection`、`authentication-token` 和 `remote-connection`，启用企业连接、本地账号、远程服务、企业 UI 和会话访问控制。
 - Host 半边通过 `./host/*` 子路径导出挂载；三个浏览器半边（carrier / remotes / UI）合并为单一客户端包 `lib/client.js`，在页面模块表中注册后按 carrier → remotes → UI 顺序挂载
-- `@deepseek-ai/*` 依赖在运行时通过 dsh 安装自身的符号链接解析（`~/.dsh/profiles/node_modules`），因此插件始终与你运行中的 dsh 版本一致；仅 `zod` 声明为依赖（经 dsh 运行时的符号链接解析）
+- dsh 运行环境提供 `@deepseek-ai/*` 对等依赖；插件另行声明 `ws` 和 `zod` 为直接依赖。
 - `lib/` 预构建产物直接入库，安装时无构建步骤，也不触发 pnpm 的构建脚本白名单
 
 ## 重新构建
@@ -52,6 +60,10 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 
 ## English Summary
 
-**Not safe for multi-tenant use.** On `0.3.0-rc.1`, authenticated outsiders can receive private messages and workspace paths through live streams. Use separate instances and storage across trust boundaries. See [SECURITY.md](SECURITY.md).
+**Not a tenant isolation boundary.** M4 filters supported live streams and restricts each pending approval or question to its writer. The M3 disclosure cases are regression tests on `0.3.0-rc.1`. Use separate instances, storage and OS permissions across trust domains. See [SECURITY.md](SECURITY.md).
 
-The commands above install the local package into the `web` profile. Set `DSH_BOOTSTRAP_ADMIN_PASSWORD` before first boot, then sign in as `admin` at the printed `/login` URL. Anonymous requests to `/` return 401. For a disposable profile, see [Reproduce M3](docs/migration-dsh-0.3.0-rc.1.md#reproduce-m3).
+Only the current session writer can upload raw or encoded files, copy Markdown or export a ZIP. Group creators must still be members; auditing admins cannot export shared sessions. While signed in, use `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false` for one log and its referenced attachments. The stock menu and `/export` request a tree; their preflight returns 403 without a download. There is no replacement browser action.
+
+Unreviewed registered Fetch routes are blocked for everyone, including file previews, change summaries/diffs, related desktop actions, chat import and some plugin imagery. This does not cover direct WebServer routes such as `/open-in-app/*`, other RPCs or host filesystem access.
+
+The commands above install the local package into the `web` profile. Harness supplies `@deepseek-ai/*` peers; `ws` and `zod` are direct dependencies. Set `DSH_BOOTSTRAP_ADMIN_PASSWORD` before first boot, then sign in as `admin` at the printed `/login` URL. Anonymous requests to `/` return 401. For a disposable profile, see [Reproduce acceptance](docs/migration-dsh-0.3.0-rc.1.md#reproduce-acceptance).

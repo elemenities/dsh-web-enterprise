@@ -100,6 +100,14 @@ test("admission: revoked/expired session (undefined resolution) denies 401", asy
 	assert.deepStrictEqual(decision, { kind: "deny", status: 401 });
 });
 
+test("admission: an unavailable login store denies without exposing its exception", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { createEnterpriseAuthorizer } = await import(PLUGIN);
+	const auth = { resolveTokenSync() { throw new Error("private storage failure"); } };
+	const authorize = createEnterpriseAuthorizer(contextWith(new Map([["auth", auth]])), []);
+	assert.deepEqual(authorize(requestOf({ ...LOOPBACK, cookie: "dsh_session=tok" }), "required"), { kind: "deny", status: 503 });
+});
+
 test("admission: missing auth service fails closed 401", async (t) => {
 	if (!await runtimeAvailable(t)) return;
 	const { createEnterpriseAuthorizer } = await import(PLUGIN);
@@ -249,50 +257,6 @@ test("peer cache: revocation with no live Peer still blocks later minting at old
 	assert.ok(connection.peerForPrincipal({ userId: "u9" }, 1), "generation-1 mint after revoke succeeds");
 });
 
-test("fetch routes: upload target passes the enterprise write decision", async (t) => {
-	if (!await runtimeAvailable(t)) return;
-	const { authorizeFetchRoute } = await import(PLUGIN);
-	const route = {
-		path: "/api/session/uploadFileBinary",
-		methods: ["POST"],
-		fetch: () => { called = true; return new Response("ok"); },
-	};
-	let called = false;
-	const request = { url: "http://127.0.0.1:3080/api/session/uploadFileBinary?sessionId=s1", method: "POST" };
-
-	// Denied target: 403, route never dispatched.
-	let denied = contextWith(new Map([["sessionAccess", { canWrite: (p, id) => p.userId === "owner" && id === "s1" }]]));
-	let response = await authorizeFetchRoute(denied, request, { userId: "attacker" }, route);
-	assert.strictEqual(response.status, 403);
-	assert.strictEqual(called, false, "denied upload must not reach the route handler");
-
-	// Allowed target: dispatched.
-	let allowed = contextWith(new Map([["sessionAccess", { canWrite: (p, id) => p.userId === "owner" && id === "s1" }]]));
-	response = await authorizeFetchRoute(allowed, request, { userId: "owner" }, route);
-	assert.strictEqual(response.status, 200);
-	assert.strictEqual(called, true, "allowed upload reaches the route handler");
-
-	// No sessionId in the query: dispatched unchanged (handler validates).
-	called = false;
-	const noTarget = { url: "http://127.0.0.1:3080/api/session/uploadFileBinary", method: "POST" };
-	response = await authorizeFetchRoute(allowed, noTarget, { userId: "attacker" }, route);
-	assert.strictEqual(response.status, 200);
-	assert.strictEqual(called, true, "targetless upload dispatches for handler-side validation");
-
-	called = false;
-	response = await authorizeFetchRoute(contextWith(new Map()), request, { userId: "attacker" }, route);
-	assert.strictEqual(response.status, 503);
-	assert.strictEqual(called, false, "no dispatch without the access provider");
-
-	// Duplicate sessionId: rejected before dispatch. Handlers parse the query
-	// with Object.fromEntries (last value wins); authorizing the first value
-	// would split-brick the target (e.g. the session-log export route).
-	called = false;
-	const duplicated = { url: "http://127.0.0.1:3080/api/session/uploadFileBinary?sessionId=s1&sessionId=s2", method: "POST" };
-	response = await authorizeFetchRoute(allowed, duplicated, { userId: "owner" }, route);
-	assert.strictEqual(response.status, 403);
-	assert.strictEqual(called, false, "duplicate sessionId must not reach the route handler");
-});
 test("event answers: settlement refuses a principal who cannot read the target", async (t) => {
 	if (!await runtimeAvailable(t)) return;
 	const { Context } = await import("@deepseek-ai/cordis");
@@ -414,6 +378,29 @@ test("rc.1 reads use the dispatched target, including direct-child history", asy
 		}
 	}
 	assert.equal((await policy("session/rename", { request: { sessionId: "shared" } }, reader)).code, "not-session-owner");
+});
+
+test("encoded uploads require the sole writer of the direct Agent target", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy, access } = await accessFixture();
+	access.sessions.set("shared", { visibility: "group-shared", ownerId: "owner", groupId: "group" });
+	const decide = (args, principal) => policy("fileUploads/upload", args, principal);
+	const request = { data: "YQ==", name: "file.txt" };
+	const args = { agentId: "shared", request };
+	for (const userId of ["owner", "reader", "admin", "outsider"]) {
+		const principal = { userId, roles: [userId === "admin" ? "admin" : "member"] };
+		const decision = await decide(args, principal);
+		if (userId === "owner") assert.equal(decision, undefined);
+		else assert.equal(decision?.code, "not-session-owner", userId);
+	}
+	assert.equal((await decide(args, undefined))?.code, "not-session-owner");
+	const owner = { userId: "owner", roles: ["member"] };
+	for (const invalid of [
+		undefined, {}, { request }, { sessionId: "shared", request },
+		{ request: { ...request, agentId: "shared" } }, { args },
+		{ agentId: "other", sessionId: "shared", request: { ...request, agentId: "shared" } },
+		...[null, "", " \t", " shared ", ["shared"], 1].map(agentId => ({ agentId, request })),
+	]) assert.equal((await decide(invalid, owner))?.code, "not-session-owner");
 });
 
 test("status acknowledgments require direct readable targets; question answers require the sole writer", async t => {

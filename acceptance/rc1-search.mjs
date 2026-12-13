@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { scopeTarget } from '@deepseek-ai/dsh-scope';
 
@@ -8,6 +10,25 @@ export function apply(ctx, { personal, group, reader, outsider, triggers }) {
   const tracked = new Set(Object.values(observers));
   const agents = new Map();
   const probes = new Map(Object.values(triggers).map(probe => [probe.title, probe]));
+
+  ctx.inject(['connection'], scope => {
+    const connection = scope.connection;
+    connection.fetch.register({
+      path: '/api/acceptance-unreviewed', methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch() {
+        writeFileSync(join(process.env.ROOT, 'fetch-invoked'), 'invoked', { mode: 0o600 });
+        return new Response(null);
+      },
+    });
+    // Startup of the first test Agent follows registration of the packaged providers.
+    let recorded = false;
+    scope.on('agent/created', ({ agent, source }) => {
+      if (recorded || source !== 'startup' || !tracked.has(agent.id)) return;
+      const inventory = Array.from(connection._fetchRoutes, ([path, route]) => [path, [...route.methods]]);
+      writeFileSync(join(process.env.ROOT, 'fetch-routes.json'), JSON.stringify(inventory), { mode: 0o600 });
+      recorded = true;
+    });
+  });
 
   ctx.on('agent/created', ({ agent, source }) => {
     if (!tracked.has(agent.id)) return;

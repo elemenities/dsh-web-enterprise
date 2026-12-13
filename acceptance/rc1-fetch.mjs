@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const binary = '/api/session/uploadFileBinary';
+const encoded = 'fileUploads/upload';
+const markdown = '/api/session.markdown';
+const archive = '/api/session.export';
+const methods = ['GET', 'HEAD'];
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const objectPath = (dir, hash) => join(process.env.DSH_HOME, 'attachments', 'v1', dir, hash.slice(0, 2), hash);
+
+function request(api, user, method, path, body, origin = api.origin) {
+  return fetch(api.origin + path, {
+    method, body, redirect: 'manual', signal: AbortSignal.timeout(10000),
+    headers: { origin, ...(user && { cookie: user.cookie }), ...(body && { 'content-type': 'application/octet-stream' }) },
+  });
+}
+
+function checkResponse({ status, headers }, expected, admission = false) {
+  assert.equal(status, expected, 'protected HTTP status');
+  assert.equal(headers.get('cache-control'), admission ? 'no-store' : 'private, no-store');
+  assert.ok(!headers.has('location'), 'unexpected redirect');
+  if (expected === 200) return;
+  for (const name of ['content-disposition', 'content-location', 'content-range', 'etag', 'last-modified', 'link']) {
+    assert.ok(!headers.has(name), `protected metadata on refusal: ${name}`);
+  }
+  const type = headers.get('content-type')?.split(';')[0];
+  assert.ok(!type || type === (admission ? 'text/plain' : 'application/json'), 'native MIME on refusal');
+}
+
+function checkDenial(body, code) {
+  const message = code === 'not-session-owner' ? 'Only the Session creator may modify this Session.' : 'Request refused.';
+  assert.ok(body?.code === code && body.message === message && Object.keys(body).length === 2,
+    'expected an opaque refusal without a result, target or receipt');
+}
+
+// WebServer admission runs before the enterprise JSON carrier and replies in plain text.
+async function refused(response, method, admission) {
+  checkResponse(response, admission?.status ?? 403, !!admission);
+  if (method === 'HEAD') {
+    assert.equal((await response.bytes()).length, 0);
+  } else if (admission) {
+    const messages = { 401: 'unauthorized', 403: 'forbidden', 503: 'authentication unavailable' };
+    assert.ok(await response.text() === messages[admission.status], 'unexpected admission body');
+  } else {
+    checkDenial(await response.json(), 'forbidden');
+  }
+}
+
+function receipt(result) {
+  assert.ok(result.ok === true && typeof result.value?.receiptId === 'string' && result.value.receiptId.length,
+    'expected a staged upload receipt');
+  return result.value;
+}
+
+async function fileAttempt(allowed, send) {
+  const bytes = randomBytes(32);
+  const hash = sha256(bytes);
+  const object = objectPath('file-objects', hash);
+  const result = await send(bytes);
+  if (!allowed) {
+    await assert.rejects(stat(object), { code: 'ENOENT' });
+    return;
+  }
+  const { file } = receipt(result);
+  assert.ok(file.attachmentId === `sha256:${hash}` && file.bytes === bytes.length, 'wrong uploaded file');
+  assert.equal((await stat(object)).size, bytes.length);
+}
+
+function rawEncoded(api, user, args, { origin, method = encoded, query = '' } = {}) {
+  return api.request(`/api/${encoded}${query}`, user, {
+    type: 'client-request', rpcId: randomUUID(), method, payload: { args },
+  }, origin ? { origin } : {});
+}
+
+async function uploads(api, user, sessionId, allowed, admission) {
+  const name = 'sample.bin';
+  await fileAttempt(allowed, async bytes => {
+    const path = `${binary}?${new URLSearchParams({ sessionId, name })}`;
+    const response = await request(api, user, 'POST', path, bytes, admission?.origin);
+    if (!allowed) return refused(response, 'POST', admission);
+    checkResponse(response, 200);
+    return response.json();
+  });
+  await fileAttempt(allowed, async bytes => {
+    const args = { agentId: sessionId, request: { data: bytes.toString('base64'), name } };
+    if (admission) return refused(await rawEncoded(api, user, args, admission), 'POST', admission);
+    const response = await api.call(user, encoded, args);
+    checkResponse(response, allowed ? 200 : 403);
+    if (!allowed) return checkDenial(response.body, 'not-session-owner');
+    return response.body.result;
+  });
+}
+
+async function imageUpload(api, user, sessionId) {
+  // A clean single-frame 8-bit RGB PNG passes through rc.1 normalization unchanged.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWNgZGIGAAAOAAeCcsnOAAAAAElFTkSuQmCC', 'base64');
+  const query = new URLSearchParams({ sessionId, name: 'shot.png', mediaType: 'image/png' });
+  const response = await request(api, user, 'POST', `${binary}?${query}`, png);
+  checkResponse(response, 200);
+  const { image } = receipt(await response.json());
+  assert.equal(image.mediaType, 'image/png');
+  assert.equal(image.width, 1);
+  assert.equal(image.height, 1);
+  assert.ok(/^sha256:[a-f0-9]{64}$/.test(image.attachmentId));
+  const normalized = await readFile(objectPath('objects', image.attachmentId.slice(7)));
+  assert.equal(image.bytes, normalized.length);
+  assert.ok(normalized.equals(png) && image.attachmentId === `sha256:${sha256(normalized)}`, 'wrong normalized image');
+}
+
+function* exportRequests(sessionId) {
+  const query = new URLSearchParams({ sessionId });
+  for (const method of methods) {
+    yield { method, path: `${markdown}?${query}`, zip: false };
+    yield { method, path: `${archive}?${query}`, zip: true };
+    yield { method, path: `${archive}?${query}&includeDescendants=false`, zip: true };
+  }
+}
+
+async function rootLog(api, response) {
+  const path = join(api.root, `${randomUUID()}.zip`);
+  await writeFile(path, await response.bytes(), { mode: 0o600 });
+  const unzip = (option, ...args) => execFileSync('unzip', [option, path, ...args], { encoding: 'utf8', timeout: 10000 });
+  unzip('-t');
+  const entries = unzip('-Z1').trimEnd().split('\n');
+  // These sessions have no journaled attachments. Staged receipts must not be exported.
+  assert.ok(entries.length === 1 && entries[0] === 'session.v4.jsonl', 'expected only a root log, no subagents/ or staged objects');
+  return unzip('-p', 'session.v4.jsonl');
+}
+
+export async function readExports(api, user, state, session) {
+  for (const { method, path, zip } of exportRequests(session.id)) {
+    const response = await request(api, user, method, path);
+    checkResponse(response, 200);
+    assert.equal(response.headers.get('content-type')?.split(';')[0], zip ? 'application/zip' : 'text/markdown');
+    if (zip) assert.match(response.headers.get('content-disposition'), /^attachment; filename="dsh-session-[\w-]+\.zip"$/);
+    if (method === 'HEAD') {
+      assert.equal((await response.bytes()).length, 0);
+      continue;
+    }
+    const content = zip ? await rootLog(api, response) : await response.text();
+    assert.ok(content.includes(session.text ?? session.title), 'export missing its own marker or title');
+    for (const other of state.sessions) {
+      if (other.id === session.id) continue;
+      assert.ok(!content.includes(other.title) && !(other.text && content.includes(other.text)), 'foreign session in export');
+    }
+  }
+}
+
+export async function rejectExports(api, user, sessionId, admission) {
+  for (const { method, path } of exportRequests(sessionId)) {
+    await refused(await request(api, user, method, path, undefined, admission?.origin), method, admission);
+  }
+}
+
+export async function writerOperations(api, user, state, session) {
+  await uploads(api, user, session.id, true);
+  await imageUpload(api, user, session.id);
+  await readExports(api, user, state, session);
+}
+
+export async function rejectOperations(api, user, sessionId, admission) {
+  await uploads(api, user, sessionId, false, admission);
+  await rejectExports(api, user, sessionId, admission);
+}
+
+async function rejectSubstitutions(api, user, sessionId, foreign) {
+  for (const change of [
+    request => ({ sessionId, request }),
+    request => ({ agentId: foreign, sessionId, request }),
+    request => ({ agentId: foreign, request: { ...request, sessionId } }),
+    request => ({ agentId: sessionId, request: { ...request, agentId: foreign } }),
+  ]) {
+    await fileAttempt(false, async bytes => {
+      const args = change({ data: bytes.toString('base64') });
+      await refused(await rawEncoded(api, user, args), 'POST');
+    });
+  }
+  const query = new URLSearchParams({ sessionId });
+  await fileAttempt(false, async bytes => {
+    const args = { agentId: foreign, request: { data: bytes.toString('base64') } };
+    await refused(await rawEncoded(api, user, args, { query: `?${query}` }), 'POST');
+  });
+  await fileAttempt(false, async bytes => {
+    const args = { agentId: sessionId, request: { data: bytes.toString('base64') } };
+    await refused(await rawEncoded(api, user, args, { method: 'session/list' }), 'POST');
+  });
+  await fileAttempt(false, async bytes => {
+    const path = `${binary}?${query}&sessionId=${encodeURIComponent(foreign)}`;
+    await refused(await request(api, user, 'POST', path, bytes), 'POST');
+  });
+  for (const method of methods) {
+    await refused(await request(api, user, method, `${markdown}?${query}&includeDescendants=false`), method);
+    for (const flag of ['true', '0', '', 'false&includeDescendants=false', 'true&includeDescendants=false']) {
+      await refused(await request(api, user, method, `${archive}?${query}&includeDescendants=${flag}`), method);
+    }
+  }
+}
+
+export async function blockedRoutes(api, writers, foreign) {
+  const inventory = new Map(JSON.parse(await readFile(join(api.root, 'fetch-routes.json'), 'utf8')));
+  const reviewed = new Map([[binary, ['POST']], [markdown, methods], [archive, methods]]);
+  for (const [path, verbs] of [...reviewed, ['/api/file', methods], ['/api/acceptance-unreviewed', ['GET', 'POST']]]) {
+    assert.deepEqual(new Set(inventory.get(path)), new Set(verbs), `actual registration for ${path}`);
+  }
+  const sample = join(api.root, 'preview.txt');
+  await writeFile(sample, randomUUID(), { mode: 0o600 });
+  for (const [user, sessionId] of writers) {
+    await rejectSubstitutions(api, user, sessionId, foreign);
+    for (const [path, verbs] of inventory) {
+      if (reviewed.has(path)) continue;
+      const params = new URLSearchParams();
+      if (path === '/api/file') params.set('path', sample);
+      const bare = params.size ? `${path}?${params}` : path;
+      params.set('sessionId', sessionId);
+      for (const method of verbs) {
+        await refused(await request(api, user, method, bare), method);
+        await refused(await request(api, user, method, `${path}?${params}`), method);
+      }
+    }
+  }
+  await assert.rejects(stat(join(api.root, 'fetch-invoked')), { code: 'ENOENT' });
+}
