@@ -24,6 +24,7 @@
     "url": "git+https://github.com/Chammoon/web-enterprise.git"
   },
   "dependencies": {
+    "ws": "^8.21.3",
     "zod": "^4.6.6"
   },
   "peerDependencies": {

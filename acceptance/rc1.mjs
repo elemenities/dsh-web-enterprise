@@ -1,0 +1,245 @@
+// Run explicitly from the isolated runtime/check tree, never against a user profile.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
+import WebSocket from 'ws';
+import { sessions, persisted } from './rc1-sessions.mjs';
+import { triggers } from './rc1-events.mjs';
+import { browser } from './rc1-browser.mjs';
+
+const { ROOT: root, PLUGIN: plugin, CLI: cli, DSH_HOME: home } = process.env;
+const cwd = join(root, 'work');
+const profile = join(home, 'profiles/web');
+const password = () => randomBytes(24).toString('hex');
+const accounts = Object.fromEntries(['admin', 'owner', 'reader', 'outsider'].map(username =>
+	[username, { username, displayName: `M3 ${username}`, password: password() }]));
+const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+
+function install(diag) {
+	assert.ok(plugin && root.startsWith('/') && resolve(root) !== '/');
+	for (const [name, dir] of Object.entries({
+		HOME: 'home', DSH_HOME: 'dsh', DSH_AGENTS_HOME: 'agents', TMPDIR: 'tmp',
+		PNPM_HOME: 'pnpm', PLAYWRIGHT_BROWSERS_PATH: 'browsers', npm_config_cache: 'cache/npm',
+		XDG_CONFIG_HOME: 'config', XDG_DATA_HOME: 'data', XDG_CACHE_HOME: 'cache', XDG_STATE_HOME: 'state',
+	})) {
+		assert.equal(process.env[name], join(root, dir));
+	}
+	assert.deepEqual(readdirSync(home), [], 'refusing an existing profile');
+	const modules = join(root, 'runtime/node_modules');
+	assert.equal(cli, join(modules, '@deepseek-ai/dsh/lib/bin.js'));
+	assert.equal(process.execPath, join(root, 'node/node_modules/node-linux-x64/bin/node'));
+	assert.equal(process.env.PATH.split(':')[0], join(modules, '.bin'));
+	for (const [name, version] of Object.entries({ ws: '8.21.3', playwright: '1.56.1' })) {
+		const path = fileURLToPath(import.meta.resolve(`${name}/package.json`));
+		assert.equal(path, join(modules, name, 'package.json'));
+		assert.equal(JSON.parse(readFileSync(path)).version, version);
+	}
+	const run = (file, ...args) => execFileSync(file, args, { cwd, encoding: 'utf8', timeout: 60000 }).trim();
+	assert.equal(process.version, 'v26.13.1');
+	assert.equal(run(process.execPath, cli, '--version'), '0.3.0-rc.1');
+	assert.equal(run(join(modules, '.bin/pnpm'), '--version'), '11.28.5');
+	const [pack] = JSON.parse(run('npm', 'pack', plugin, '--ignore-scripts', '--json', '--pack-destination', cwd));
+	assert.equal(pack.name, '@duiba/dsh-web-enterprise');
+	run(process.execPath, cli, 'plugin', '--profile', 'web', 'add', `file:${join(cwd, pack.filename)}`);
+	const manifest = JSON.parse(readFileSync(join(profile, 'package.json')));
+	assert.deepEqual(manifest.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', pack.name]);
+	diag(`plugin ${pack.integrity}; lock SHA256 runtime ${digest(join(root, 'runtime/package-lock.json'))}, profile ${digest(join(profile, 'pnpm-lock.yaml'))}`);
+}
+
+async function boot(diag, exercise, patch) {
+	const args = [cli, '--profile', 'web'];
+	if (patch) {
+		const path = join(cwd, 'overlay.json');
+		writeFileSync(path, JSON.stringify(patch));
+		args.push('--patch', path);
+	}
+	const child = spawn(process.execPath, [...args, '--host', '127.0.0.1', '--port', '0', '--no-open'], {
+		cwd, env: { ...process.env, DSH_BOOTSTRAP_ADMIN_PASSWORD: accounts.admin.password }, stdio: ['ignore', 'pipe', 'pipe'],
+	});
+	const ready = Promise.withResolvers();
+	let entries = 0;
+	let failure;
+	const fail = message => {
+		failure ??= new Error(message);
+		ready.reject(failure);
+	};
+	for (const input of [child.stdout, child.stderr]) {
+		createInterface({ input }).on('line', raw => {
+			const line = stripVTControlCharacters(raw);
+			if (/(enterprise|auth-local|session-access).*(failed|pending|inactive|did not activate)/i.test(line)) fail('enterprise activation failed');
+			if (/^dsh web: /.test(line)) {
+				if (input !== child.stdout || ++entries !== 1 || !/^dsh web: http:\/\/127\.0\.0\.1:\d+\/login$/.test(line)) return fail('invalid or duplicate web entry');
+				ready.resolve(new URL(line.slice(9)).origin);
+			}
+		});
+	}
+	let stopping = false;
+	const closed = once(child, 'close');
+	child.on('exit', () => { if (!stopping) fail('early server exit'); });
+	const timeout = setTimeout(() => fail('startup timeout'), 60000);
+	try {
+		const origin = await ready.promise;
+		clearTimeout(timeout);
+		await exercise(client(origin, diag));
+	} finally {
+		clearTimeout(timeout);
+		stopping = true;
+		child.kill('SIGTERM');
+		const force = setTimeout(() => child.kill('SIGKILL'), 10000);
+		try {
+			const [code] = await closed;
+			if (failure) throw failure;
+			assert.equal(code, 0, 'unclean server shutdown');
+		} finally { clearTimeout(force); }
+	}
+}
+
+function client(origin, diag) {
+	function request(path, user, body, headers = {}) {
+		return fetch(origin + path, {
+			redirect: 'manual', signal: AbortSignal.timeout(10000),
+			headers: { origin, ...(user && { cookie: user.cookie }), ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
+			...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }),
+		});
+	}
+	async function login({ username, password }) {
+		const res = await request('/api/auth/login', null, { username, password });
+		assert.equal(res.status, 200, `login ${username}`);
+		const header = res.headers.get('set-cookie');
+		assert.ok(/^dsh_session=[^;]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=[1-9]\d*$/.test(header), 'session cookie attributes');
+		const { authenticated, principal } = await res.json();
+		assert.ok(authenticated && principal.username === username);
+		return { principal, cookie: header.split(';')[0] };
+	}
+	async function call(user, method, args = {}) {
+		const rpcId = randomUUID();
+		const res = await request(`/api/${method}`, user, { type: 'client-request', rpcId, method, payload: { args } });
+		const body = await res.json();
+		if (res.ok) {
+			assert.equal(body.type, 'server-response');
+			assert.equal(body.rpcId, rpcId);
+		}
+		return { status: res.status, body };
+	}
+	async function rpc(user, method, args) {
+		const { status, body } = await call(user, method, args);
+		assert.equal(status, 200, `${method}: ${body.code}`);
+		assert.ok(body.result.ok, `${method}: ${body.result.error?.code}`);
+		return body.result.value;
+	}
+	function socket(user, source = origin, query = '') {
+		return new WebSocket(`${origin.replace('http:', 'ws:')}/api/remote.mux${query}`, {
+			origin: source, headers: user ? { cookie: user.cookie } : {}, handshakeTimeout: 5000,
+		});
+	}
+	async function stream(user, endpoint, args, inspect) {
+		const ws = socket(user);
+		const signal = AbortSignal.timeout(8000);
+		try {
+			await once(ws, 'open', { signal });
+			const first = once(ws, 'message', { signal });
+			ws.send(JSON.stringify({ type: 'open', streamId: 'm3', endpoint, payload: { args } }));
+			const frame = JSON.parse((await first)[0]);
+			assert.equal(frame.streamId, 'm3');
+			if (frame.type === 'error') throw Object.assign(new Error(`${endpoint}: ${frame.error.code}`), { code: frame.error.code });
+			assert.equal(frame.type, 'item', `${endpoint}: ${frame.error?.code ?? frame.type}`);
+			return await inspect(frame.value, ws);
+		} finally { ws.close(); }
+	}
+	return { origin, root, accounts, login, request, rpc, call, diag, socket, stream,
+		follow: (user, endpoint, args = {}) => stream(user, endpoint, args, value => value) };
+}
+
+async function deniedSocket(ws, status) {
+	const [, response] = await once(ws, 'unexpected-response', { signal: AbortSignal.timeout(6000) });
+	response.resume();
+	assert.equal(response.statusCode, status);
+}
+
+async function admission({ origin, request, login, rpc, call, socket, stream }) {
+	assert.equal((await request('/login')).status, 200);
+	assert.deepEqual(await (await request('/api/auth/session')).json(), { authenticated: false });
+	for (const path of ['/', '/api/session/list']) assert.equal((await request(path)).status, 401);
+	const foreign = 'https://untrusted.invalid';
+	const [untrusted] = await once(get(origin, { headers: { host: 'untrusted.invalid' }, signal: AbortSignal.timeout(5000) }), 'response');
+	untrusted.resume();
+	assert.equal(untrusted.statusCode, 403);
+	assert.equal((await request('/', null, undefined, { origin: foreign })).status, 403);
+	assert.equal((await request('/api/auth/login', null, { username: 'admin', password: password() })).status, 401);
+	const admin = await login(accounts.admin);
+	const redirect = await request('/login', admin);
+	assert.equal(redirect.status, 302);
+	assert.equal(redirect.headers.get('location'), '/');
+	assert.ok((await (await request('/', admin)).text()).includes('__DSH_BOOT__'));
+	for (const account of [accounts.owner, accounts.reader, accounts.outsider]) {
+		await rpc(admin, 'authAdmin/createUser', { ...account, roles: ['member'] });
+	}
+	const member = await login(accounts.reader);
+	const denied = await call(member, 'authAdmin/users');
+	assert.equal(denied.body.result.ok, false);
+	await deniedSocket(socket(), 401);
+	await deniedSocket(socket(admin, foreign), 403);
+	await stream(admin, '$events', {}, async (value, ws) => {
+		assert.ok(value.type === 'ready' && value.clientId);
+		const closed = once(ws, 'close', { signal: AbortSignal.timeout(5000) });
+		const logout = await request('/api/auth/logout', admin, {});
+		assert.ok(logout.headers.get('set-cookie')?.endsWith('Max-Age=0'));
+		assert.equal((await closed)[0], 1001);
+	});
+	assert.equal((await request('/', admin)).status, 401);
+	await deniedSocket(socket(admin), 401);
+	const fresh = await login(accounts.admin);
+	await stream(fresh, '$events', {}, value => assert.equal(value.type, 'ready'));
+	const update = disabled => rpc(fresh, 'authAdmin/updateUser', { userId: member.principal.userId, patch: { disabled } });
+	await stream(member, '$events', {}, async (value, ws) => {
+		assert.equal(value.type, 'ready');
+		const closed = once(ws, 'close', { signal: AbortSignal.timeout(5000) });
+		await update(true);
+		assert.equal((await closed)[0], 1001);
+	});
+	assert.equal((await request('/', member)).status, 401);
+	assert.equal((await request('/', fresh)).status, 200);
+	await update(false);
+	assert.equal((await request('/', member)).status, 401);
+	await login(accounts.reader);
+}
+
+async function withoutAccess({ login, request, socket }) {
+	const user = await login(accounts.owner);
+	for (const path of ['/api/session/list', '/api/session/uploadFileBinary?sessionId=unknown']) {
+		assert.equal((await request(path, user, {})).status, 503);
+	}
+	await deniedSocket(socket(user), 503);
+}
+
+test('packed rc.1 web profile', async t => {
+	const diag = message => t.diagnostic(message);
+	install(diag);
+	await boot(diag, admission);
+	diag('HTTP authentication, admin permissions, mux and revocation passed');
+	await boot(diag, withoutAccess, [{ id: 'session-access', disabled: true }]);
+	diag('Missing access provider: protected RPC, upload and mux refused');
+	const marker = () => ({ id: randomUUID(), text: `marker${randomBytes(10).toString('hex')}` });
+	const markers = {
+		personal: marker(), group: marker(), reader: { id: randomUUID() }, outsider: { id: randomUUID() },
+		triggers: triggers(),
+	};
+	let state;
+	await boot(diag, async api => { state = await sessions(api, markers); }, [
+		{ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
+		{ insert: [{ id: 'm3-search', name: new URL('./rc1-search.mjs', import.meta.url).href, config: markers }] },
+	]);
+	await boot(diag, async api => {
+		await persisted(api, state);
+		diag('Restart without fixtures: persisted projections and mixed library passed');
+		await browser(api, state);
+	});
+});

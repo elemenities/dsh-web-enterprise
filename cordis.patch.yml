@@ -4,18 +4,23 @@
 # bundle through the root row (exports["./client"]).
 #
 # Transport admission (authentication fence, RPC authorization, stream
-# filtering) lives in the enterprise connection carrier; it fails closed when
+# admission) lives in the enterprise connection carrier; it fails closed when
 # the auth service is absent.
 
 # The stock /api carrier is replaced by the enterprise carrier below, which
-# provides its own connection service and /api route.
+# provides its own connection service and /api route. The stock token and
+# remote-connection providers require the stock authentication registry.
 - id: connection
+  disabled: true
+- id: authentication-token
+  disabled: true
+- id: remote-connection
   disabled: true
 
 - insert:
     # enterprise: /api carrier with the authentication fence, pre-dispatch RPC
     # authorization policies, index-read visibility projection, ownership
-    # ledger hooks, and per-principal stream filtering.
+    # ledger hooks, and per-principal stream admission.
     - id: connection-enterprise
       name: '@duiba/dsh-web-enterprise/host/connection-enterprise.js'
       inject: [webStartup]

@@ -72,6 +72,7 @@ test("admission: valid session admits the principal's cached Peer", async (t) =>
 	const authorize = createEnterpriseAuthorizer(
 		contextWith(new Map([
 			["auth", { resolveTokenSync: (token) => token === "tok" ? principal : void 0 }],
+			["sessionAccess", {}],
 			["connection", {
 				peerForPrincipal: (p, generation) => { askedFor = p; askedGeneration = generation; return peer; },
 				generationOf: () => 7,
@@ -174,6 +175,7 @@ test("admission: configured trustedHosts extend the fence beyond loopback", asyn
 		contextWith(new Map([
 			["auth", { resolveTokenSync: (token) => token === "tok" ? { userId: "u1" } : void 0 }],
 			["connection", { peerForPrincipal: (p) => ({ principal: p }), generationOf: () => 0 }],
+			["sessionAccess", {}],
 		])),
 		["app.internal:3080"],
 	);
@@ -277,10 +279,10 @@ test("fetch routes: upload target passes the enterprise write decision", async (
 	assert.strictEqual(response.status, 200);
 	assert.strictEqual(called, true, "targetless upload dispatches for handler-side validation");
 
-	// No sessionAccess service: dispatched unchanged (fail-open only when the
-	// visibility service is absent — the carrier's own fence still applies).
+	called = false;
 	response = await authorizeFetchRoute(contextWith(new Map()), request, { userId: "attacker" }, route);
-	assert.strictEqual(response.status, 200);
+	assert.strictEqual(response.status, 503);
+	assert.strictEqual(called, false, "no dispatch without the access provider");
 
 	// Duplicate sessionId: rejected before dispatch. Handlers parse the query
 	// with Object.fromEntries (last value wins); authorizing the first value
@@ -348,8 +350,7 @@ test("event answers: settlement refuses a principal who cannot read the target",
 	assert.strictEqual(swapped.eventAnswerPolicies.length, 2);
 });
 
-test("rpc authorization: rc.1 named request arguments are resolved", async (t) => {
-	if (!await runtimeAvailable(t)) return;
+async function accessFixture() {
 	// rc.1 session RPCs carry one named `request` parameter: the wire args are
 	// {request: {...}}. The policy must resolve targets from that object, not
 	// fail open on a flat scan. Mount the real provider through a plugin fiber
@@ -360,21 +361,232 @@ test("rpc authorization: rc.1 named request arguments are resolved", async (t) =
 	const captured = [];
 	ctx.provide("auth", {
 		registerPolicy(policy) { captured.push(policy); return () => {}; },
+		currentPrincipal: () => ({ userId: "reader", roles: ["member"] }),
 		registerEventAnswerPolicy() { return () => {}; },
 		onSessionsRevoked() { return () => {}; },
 	});
 	ctx.provide("storageDomain", { open: async () => ({ table: () => new Map(), close: () => {} }) });
 	ctx.provide("workspaceRegistry", { get: () => void 0, archivedSessionIds: [], resolveByPath: async () => void 0, create: async () => ({ id: "ws1" }) });
-	ctx.provide("authDirectory", { listGroupsOf: () => [], listAllGroups: () => [], listUsers: () => [] });
+	ctx.provide("authDirectory", {
+		listGroupsOf: id => id === "reader" || id === "owner" ? [{ groupId: "group" }] : [],
+		listAllGroups: () => [{ groupId: "group", name: "Group" }],
+		listUsers: () => [],
+	});
 	// The provider (not the bare service) assembles the policies in its init.
 	// ctx.plugin returns a thenable fiber; await it so the init effects run.
 	await ctx.plugin(mod.default, { personalWorkspaceRoot: "/tmp/dsh-rc1-probe/personal" });
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	assert.ok(captured.length > 0, "session-access must register its RPC policy");
-	const policy = captured[captured.length - 1];
+	return { ctx, policy: captured.at(-1), access: ctx.get("sessionAccess"), mod };
+}
+
+test("rpc authorization: rc.1 named request arguments are resolved", async (t) => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy } = await accessFixture();
 	const decision = await policy("session/rename", { request: { sessionId: "s1", title: "x" } }, { userId: "attacker" });
 	assert.strictEqual(decision?.code, "not-session-owner");
 	// Flat legacy shape still resolves (older carriers).
 	const flat = await policy("session/rename", { sessionId: "s1", title: "x" }, { userId: "attacker" });
 	assert.strictEqual(flat?.code, "not-session-owner");
+});
+
+test("rc.1 reads use the dispatched target, including direct-child history", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy, access } = await accessFixture();
+	access.sessions.set("shared", { visibility: "group-shared", ownerId: "owner", groupId: "group" });
+	const reader = { userId: "reader", roles: ["member"] };
+	const outsider = { userId: "outsider", roles: ["member"] };
+	for (const verb of ["state", "wait", "projections", "page", "events"]) {
+		const history = verb === "page" || verb === "events";
+		const decide = (request, principal = reader) => policy(`session/${verb}`, { sessionId: "shared", request }, principal);
+		const valid = history ? { address: { kind: "session", sessionId: "shared" } } : { sessionId: "shared" };
+		assert.equal(await decide(valid), undefined);
+		assert.equal(await decide(valid, { userId: "admin", roles: ["admin"] }), undefined);
+		assert.equal((await decide(valid, outsider)).code, "session-not-readable");
+		for (const bad of [{}, { sessionId: "" }, { sessionId: "private" }]) {
+			assert.equal((await decide(bad)).code, "session-not-readable");
+		}
+		if (!history) continue;
+		const child = { kind: "subagent", parentSessionId: "shared", childSessionId: "child", mode: "unknown" };
+		for (const mode of ["one-shot", "continuable", "unknown"]) assert.equal(await decide({ address: { ...child, mode } }), undefined);
+		for (const fields of [{ mode: "other" }, { childSessionId: "" }, { parentSessionId: "private" }, { kind: "session", sessionId: "private" }]) {
+			assert.equal((await decide({ sessionId: "shared", address: { ...child, ...fields } })).code, "session-not-readable");
+		}
+	}
+	assert.equal((await policy("session/rename", { request: { sessionId: "shared" } }, reader)).code, "not-session-owner");
+});
+
+test("status acknowledgments require direct readable targets; question answers require the sole writer", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy, access } = await accessFixture();
+	access.sessions.set("shared", { visibility: "group-shared", ownerId: "owner", groupId: "group" });
+	for (const userId of ["owner", "reader", "admin", "outsider"]) {
+		const principal = { userId, roles: [userId === "admin" ? "admin" : "member"] };
+		const mark = args => policy("sessionStatus/mark", args, principal);
+		const answer = args => policy("userQuestions/answer", args, principal);
+		assert.equal((await mark({ sessionId: "shared" }))?.code, userId === "outsider" ? "session-not-readable" : undefined);
+		assert.equal((await answer({ agentId: "shared" })) === undefined, userId === "owner");
+		for (const args of [{}, { request: { agentId: "shared", sessionId: "shared" } }, { agentId: " ", sessionId: " " }]) {
+			assert.equal((await mark(args))?.code, "session-not-readable");
+			assert.ok((await answer(args))?.code);
+		}
+	}
+});
+
+test("named create authorizes only fresh IDs and same-workspace writer retries", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { ctx, access, policy } = await accessFixture();
+	const workspace = { sessionIds: ["mine", "unowned"] };
+	for (const id of ["w", "other"]) access.workspaces.set(id, { kind: "group", groupId: "group" });
+	ctx.workspaceRegistry.get = id => id === "w" ? workspace : { sessionIds: [] };
+	ctx.workspaceRegistry.list = () => [workspace];
+	ctx.provide("sessions", { get: id => id === "live" ? {} : undefined });
+	ctx.provide("sessionPersistence", { stat: async id => id === "cold" ? {} : undefined });
+	access.sessions.set("mine", { ownerId: "owner", visibility: "group-shared", groupId: "group" });
+	const create = (sessionId, userId = "owner", workspaceId = "w") =>
+		policy("session/create", { request: { sessionId, workspaceId } }, { userId, roles: ["member"] });
+	for (const id of [undefined, "fresh", "mine"]) assert.equal(await create(id), undefined);
+	for (const id of ["", "unowned", "live", "cold"]) assert.equal((await create(id)).code, "not-session-owner");
+	assert.equal((await create("mine", "reader")).code, "not-session-owner");
+	assert.equal((await create("mine", "owner", "other")).code, "not-session-owner");
+});
+
+test("group membership revoked during a persistence lookup blocks a fresh named create", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { ctx, access, policy } = await accessFixture();
+	access.workspaces.set("w", { kind: "group", groupId: "group" });
+	ctx.workspaceRegistry.list = () => [];
+	ctx.provide("sessions", { get: () => undefined });
+	const lookup = Promise.withResolvers();
+	ctx.provide("sessionPersistence", { stat: () => lookup.promise });
+	const pending = policy("session/create", { request: { workspaceId: "w", sessionId: "new" } }, { userId: "reader", roles: ["member"] });
+	access.setDirectoryResolver({ groupsOf: () => [], allGroups: () => [] });
+	lookup.resolve();
+	assert.equal((await pending).code, "not-session-owner");
+});
+
+test("a stale cancellation cannot consume a different workspace reservation or active dispatch", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { access } = await accessFixture();
+	const first = { userId: "owner", roles: ["member"], workspaceReservation: "first" };
+	const other = { ...first, workspaceReservation: "other" };
+	access.beginWorkspaceCreation(first, "group");
+	access.cancelWorkspaceCreation(other);
+	assert.equal(access.admitWorkspaceCreation(other), false);
+	assert.equal(access.admitWorkspaceCreation(first), true);
+	access.cancelWorkspaceCreation(first);
+	assert.throws(() => access.beginWorkspaceCreation(other, "group"), /in-progress/);
+	access.failWorkspaceCreation(first);
+	access.beginWorkspaceCreation(other, "group");
+	access.cancelWorkspaceCreation(first);
+	assert.equal(access.admitWorkspaceCreation(other), true);
+});
+
+test("a lost picker can be superseded after reload without invalidating an active workspace dispatch", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { access } = await accessFixture();
+	t.mock.timers.enable({ apis: ["Date"] });
+	const first = { userId: "owner", roles: ["member"], workspaceReservation: "before-reload" };
+	const second = { ...first, workspaceReservation: "after-reload" };
+	access.beginWorkspaceCreation(first, "group");
+	assert.throws(() => access.beginWorkspaceCreation(second, "group"), /in-progress/);
+	t.mock.timers.tick(5 * 60_000);
+	access.beginWorkspaceCreation(second, "group");
+	access.cancelWorkspaceCreation(first);
+	assert.equal(access.admitWorkspaceCreation(first), false);
+	assert.equal(access.admitWorkspaceCreation(second), true);
+	t.mock.timers.tick(5 * 60_000);
+	assert.throws(() => access.beginWorkspaceCreation(first, "group"), /in-progress/);
+});
+
+test("workspace dispatch failure releases only the admitted request", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { Context } = await import("@deepseek-ai/cordis");
+	const { Readable } = await import("node:stream");
+	const { apply } = await import(PLUGIN);
+	const ctx = new Context();
+	let route, releases = 0, rejection;
+	ctx.provide("webServer", { register(r) { route = r; return () => {}; } });
+	ctx.provide("auth", {
+		resolveToken: async () => ({ userId: "owner" }), withPrincipal: (_, fn) => fn(),
+		onSessionsRevoked: () => () => {}, authorizeRpc: async () => rejection,
+	});
+	ctx.provide("sessionAccess", { failWorkspaceCreation() { releases++; } });
+	await ctx.plugin(apply, { trustedHosts: [] });
+	async function create() {
+		const req = Object.assign(Readable.from([Buffer.from("{}")]), {
+			method: "POST", url: "/api/workspace/create", headers: { ...LOOPBACK, cookie: "dsh_session=test" },
+		});
+		let status;
+		await route.handler(req, { on() {}, writeHead(code) { status = code; }, write() { return true; }, end() {} });
+		return status;
+	}
+	rejection = { code: "workspace-read-only", message: "not admitted" };
+	assert.equal(await create(), 403);
+	assert.equal(releases, 0);
+	rejection = undefined;
+	assert.equal(await create(), 404);
+	assert.equal(releases, 1);
+	ctx.auth.authorizeRpc = () => { ctx.connection.disposePeerFor("owner"); };
+	assert.equal(await create(), 401);
+	assert.equal(releases, 2);
+});
+
+test("named create guard spans ledger commit and releases on gateway failure", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { Context } = await import("@deepseek-ai/cordis");
+	const { Readable } = await import("node:stream");
+	const { apply } = await import(PLUGIN);
+	const ctx = new Context();
+	const started = Promise.withResolvers(), finish = Promise.withResolvers();
+	let route, count = 0;
+	ctx.provide("webServer", { register(r) { route = r; return () => {}; } });
+	ctx.provide("auth", {
+		resolveToken: async () => ({ userId: "owner" }), withPrincipal: (_, fn) => fn(),
+		onSessionsRevoked: () => () => {}, authorizeRpc: async () => undefined,
+	});
+	ctx.provide("sessionAccess", { async recordCreatedSession() { started.resolve(); await finish.promise; } });
+	ctx.provide("typertGateway", { async invoke() {
+		if (++count === 2) throw new Error("creation failed");
+		return { sessionId: "shared-id" };
+	} });
+	await ctx.plugin(apply, { trustedHosts: [] });
+	async function create() {
+		const args = { request: { sessionId: "shared-id", workspaceId: "w" } };
+		const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ payload: { args } }))]), {
+			method: "POST", url: "/api/session/create", headers: { ...LOOPBACK, cookie: "dsh_session=test" },
+		});
+		let status, body = "";
+		await route.handler(req, { on() {}, writeHead(code) { status = code; },
+			write(chunk) { body += Buffer.from(chunk).toString(); return true; }, end() {} });
+		return { status, body: JSON.parse(body) };
+	}
+	const first = create();
+	await Promise.race([started.promise, first.then(() => assert.fail("did not reach ownership commit"))]);
+	assert.equal((await create()).status, 403);
+	assert.equal(count, 1);
+	finish.resolve();
+	assert.equal((await first).body.result.ok, true);
+	assert.equal((await create()).body.result.ok, false);
+	assert.equal((await create()).body.result.ok, true);
+});
+
+test("shared library prefers live rows, includes cold snapshots and surfaces storage errors", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { ctx, access, mod } = await accessFixture();
+	const live = [], cold = [];
+	ctx.provide("sessions", { list: () => live });
+	ctx.provide("sessionPersistence", { list: async () => cold });
+	const library = () => mod.SessionAccessGateway.prototype.library.call({ ctx });
+	assert.deepEqual(await library(), []);
+	for (const id of ["live", "cold", "hidden"]) {
+		access.sessions.set(id, { visibility: "group-shared", ownerId: "owner", groupId: id === "hidden" ? "other" : "group" });
+		cold.push({ header: { id, createdAt: 1000 }, revision: 1 });
+	}
+	live.push({ id: "live", readEvents: async () => [{ type: "session/title", data: { title: "Latest" }, time: 2000 }] });
+	assert.deepEqual((await library()).map(({ sessionId, title, updatedAt }) => [sessionId, title, updatedAt]), [
+		["live", "Latest", new Date(2000).toISOString()], ["cold", "", new Date(1000).toISOString()],
+	]);
+	ctx.get("sessionPersistence").list = async () => { throw new Error("storage offline"); };
+	await assert.rejects(library, /storage offline/);
 });

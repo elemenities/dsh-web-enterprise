@@ -3,6 +3,10 @@
 This document describes the security architecture of the enterprise plugin,
 including the authorization model, known gaps, and mitigations.
 
+**Release blocker on 0.3.0-rc.1:** authenticated users can receive other users'
+private messages through live streams. Do not share an instance across trust
+boundaries. See [Stream RPC](#stream-rpc).
+
 ## Authentication
 
 The enterprise plugin uses cookie-based session authentication:
@@ -33,6 +37,9 @@ enterprise carrier (`lib/host/connection-enterprise.js`):
 
 3. **RPC authorization**: `auth.authorizeRpc(method, payload)` consults registered
    access policies. Rejections return 403 with the policy's error code.
+   If `sessionAccess` is unavailable, authenticated protected API calls,
+   uploads and mux upgrades fail closed with 503. Anonymous login and
+   session discovery remain available.
 
 4. **Principal-scoped dispatch**: the gateway is invoked with the principal's
    cached enterprise Peer carrying `{kind: "owner", ...principal}` — the same
@@ -45,8 +52,17 @@ enterprise carrier (`lib/host/connection-enterprise.js`):
 
 Responses for `session/list`, `session/search`, and `dynamicCordisRunner/inventory`
 are filtered by `sessionAccess.filterRows` / `sessionAccess.canRead` before being
-returned to the caller. This ensures each user sees only sessions and agents they
-are authorized to read.
+returned to the caller. Native search applies its result limit and computes
+`hasMore` before filtering. That flag is not a count of authorized results.
+These checks do not filter live streams.
+
+`session/state`, `session/wait` and `session/projections` require read access
+to `request.sessionId`. History (`session/page`, `session/events`) requires
+a valid `request.address` and access to the session or subagent's parent;
+Harness verifies the durable child relationship. For a caller-supplied
+`session/create` ID, only the original writer can reuse a recorded session
+in its workspace. Known IDs without ownership records and overlapping
+creates for the same ID are denied before dispatch.
 
 ### Webserver admission (rc.1)
 
@@ -128,23 +144,25 @@ gateway dispatched another, and would leave created/forked sessions without
 ownership records. Regression tests cover the rc.1 wire format, the direct
 business-object fallback, and a conflicting outer field.
 
-### Stream RPC (reduced gap on rc.1)
+### Stream RPC
 
-On dsh 0.3.0-rc.1 the `/api/remote.mux` upgrade route is registered
-`auth: 'required'` and the gateway hands the mux server the admitted Peer
-(`packages/api/gateway/src/index.ts` upgrade registration), so streams are
-now behind session admission: an unauthenticated request cannot open a mux
-stream. The remaining gap is per-session visibility: streams still speak with
-an owner-kind Peer (required by the `approval/request` and
-`user-questions/request` waterfalls, which need `interactions: "answer"`),
-and no per-frame filtering by `sessionAccess` is applied, so an authenticated
-user who knows a session ID could still observe its events.
+`/api/remote.mux` requires a valid login. Logout and account disable closed
+live connections with code 1001 in rc.1 acceptance. Admission and revocation
+do not authorize individual subscriptions or frames. With synthetic data,
+an authenticated nonmember received:
 
-**Mitigation**:
-- Unary paths (including `session/list`, `session/search`) are filtered by
-  `sessionAccess`.
-- Restrict access via `trustedHosts` and the group/access policy model.
-- Deploy behind a reverse proxy that enforces network-level access control.
+| Stream | Data exposed |
+|---|---|
+| `workspace/follow` | Other users' personal and group workspaces and session IDs |
+| `session/control` | Private and group session projections |
+| `session/follow` | Private and group snapshots including message text |
+| `$events` | A private session ID, workspace path and message text during creation |
+
+The outsider did not need to know the private session ID in advance.
+`trustedHosts`, reverse proxies, list filtering and disabled UI controls
+do not isolate authenticated users on one instance. Until subscriptions
+and delivery enforce visibility, use separate instances with separate
+storage and filesystem permissions for different trust domains.
 
 ### Fetch routes (fixed: authenticated, write-authorized, single-target)
 
@@ -160,8 +178,8 @@ authenticated user could write to a session they cannot write. Duplicate
 query with `Object.fromEntries` (last value wins, e.g. the session-log
 export route), so authorizing the first value would split-brick the target.
 A route with no resolvable target dispatches unchanged (its handler
-validates on its own terms); when no `sessionAccess` service exists the
-route dispatches after authentication only. On rc.1 the webserver admission
+validates on its own terms) only if `sessionAccess` is present; a missing
+service returns 503 before dispatch. On rc.1 the webserver admission
 layer enforces the session fence one level up as well.
 
 ## Trust model
@@ -189,4 +207,4 @@ the runtime share one zod major line.
 - Carrier implementation: `lib/host/connection-enterprise.js`
 - Auth service: `lib/core/auth.js`, `lib/host/auth-local.js`
 - Session access policies: `lib/host/session-access.js`
-- Login page: `src/client/connection-enterprise/index.ts` (documentation only)
+- Login page and web entry: `lib/host/auth-local.js`

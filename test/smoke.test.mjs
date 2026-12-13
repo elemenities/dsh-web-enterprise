@@ -4,12 +4,13 @@ import assert from "node:assert";
 
 async function carrierModule(t) {
 	try {
-		return await import("../lib/host/connection-enterprise.js");
+		import.meta.resolve("@deepseek-ai/cordis");
 	} catch (error) {
 		if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
 		t.skip("no installed dsh runtime resolvable from this checkout (expected outside a dsh profile)");
 		return void 0;
 	}
+	return import("../lib/host/connection-enterprise.js");
 }
 
 test("carrier args unwrapping: payload.args (rc.1 wire format)", async (t) => {
@@ -142,32 +143,16 @@ test("connection handle satisfies the runtime contract", async () => {
 	unregister();
 });
 
-test("icon names exist in the runtime DK seed", async (t) => {
-	const { readFileSync, readdirSync } = await import("node:fs");
-	const { createRequire } = await import("node:module");
-	const { join, dirname } = await import("node:path");
-	const require_ = createRequire(import.meta.url);
-	// The DK seed ships with the installed dsh web frontend; outside a dsh
-	// profile tree it is not resolvable, so skip loudly instead of failing.
-	// Only genuine absence skips — a present-but-broken frontend must fail.
-	let frontendDir;
-	try {
-		frontendDir = dirname(require_.resolve("@deepseek-ai/dsh-web-frontend/package.json"));
-	} catch (error) {
-		if (error?.code !== "MODULE_NOT_FOUND") throw error;
-		t.skip("no installed @deepseek-ai/dsh-web-frontend resolvable from this checkout (expected outside a dsh profile)");
-		return;
-	}
-	const assets = join(frontendDir, "dist", "assets");
-	const candidates = readdirSync(assets).filter((f) => /^index-.*\.js$/.test(f)).sort();
-	assert.ok(candidates.length > 0, `no index-*.js DK seed found in ${assets}`);
-	const dist = readFileSync(join(assets, candidates[0]), "utf8");
+test("enterprise icons are exported by the rc.1 browser primitives", async (t) => {
+	if (!await carrierModule(t)) return;
+	const { readFileSync } = await import("node:fs");
+	const dist = readFileSync(new URL(import.meta.resolve("@deepseek-ai/dsh-client-ui-primitives/client")), "utf8");
 	const icons = ["IconCheckOutlineRegular", "IconChecklistOutlineRegular", "IconCloseOutlineRegular",
 		"IconDataOutlineRegular", "IconEditOutlineRegular", "IconFolderCloseRegular",
 		"IconLinkOutlineRegular", "IconPlusOutlineRegular", "IconRefreshOutlineRegular",
 		"IconTrashOutlineRegular", "IconUserOutlineRegular"];
 	for (const name of icons) {
-		assert.ok(dist.includes(name), `${name} not found in runtime DK`);
+		assert.ok(dist.includes(`exports.${name}=`), `${name} missing from UI primitives`);
 	}
 });
 

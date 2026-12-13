@@ -1,0 +1,544 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { connect, guard, protocol } from './rc1-streams.mjs';
+import { events } from './rc1-events.mjs';
+
+const roles = ['owner', 'reader', 'outsider', 'admin'];
+const list = (api, user) => api.rpc(user, 'session/list', { _request: {} });
+const create = (api, user, workspaceId, sessionId) =>
+  api.rpc(user, 'session/create', { request: { workspaceId, sessionId } });
+const address = sessionId => ({ kind: 'session', sessionId });
+const title = prefix => `${prefix} ${randomUUID().slice(0, 8)}`;
+
+async function signIn(api) {
+  const users = {};
+  for (const role of roles) users[role] = await api.login(api.accounts[role]);
+  assert.equal(new Set(roles.map(role => users[role].principal.userId)).size, roles.length);
+  return users;
+}
+
+async function denied(api, user, method, args, code) {
+  const { status, body } = await api.call(user, method, args);
+  assert.equal(status, 403, `${method}: expected refusal before gateway dispatch`);
+  assert.ok(typeof body.code === 'string' && body.code.length > 0 && !('result' in body), method);
+  if (code) assert.equal(body.code, code, method);
+}
+
+async function gatewayError(api, user, method, request, code) {
+  const { status, body } = await api.call(user, method, { request });
+  assert.equal(status, 200, `${method}: expected a gateway response`);
+  assert.equal(body.result.ok, false, method);
+  assert.equal(body.result.error.code, code, method);
+}
+
+async function baseline(api, user, endpoint) {
+  const frame = await api.follow(user, endpoint);
+  assert.equal(frame.type, 'baseline', endpoint);
+  return frame.value;
+}
+
+async function personalWorkspaces(api, users) {
+  const ids = {};
+  const paths = {};
+  for (const role of roles) {
+    const user = users[role];
+    const path = join(process.env.DSH_HOME, 'personal-workspaces', encodeURIComponent(user.principal.userId));
+    paths[role] = path;
+    for (let pass = 0; pass < 2; pass++) {
+      assert.equal((await list(api, user)).items.length, 0, `${role}: fresh session list`);
+      const { items } = await baseline(api, user, 'workspace/follow');
+      assert.equal(items.length, 1, `${role}: unexpected workspace`);
+      const own = items.filter(item => item.path === path);
+      assert.equal(own.length, 1, `${role}: exact personal directory`);
+      const { workspaceId } = own[0];
+      assert.ok(typeof workspaceId === 'string' && workspaceId.length > 0);
+      if (pass) assert.equal(workspaceId, ids[role], `${role}: unstable workspace identity`);
+      ids[role] = workspaceId;
+    }
+    const info = await stat(path);
+    assert.ok(info.isDirectory());
+    assert.equal(info.mode & 0o777, 0o700, `${role}: personal directory permissions`);
+  }
+  assert.equal(new Set(Object.values(ids)).size, roles.length);
+  return { personalIds: ids, personalPaths: paths };
+}
+
+async function createGroup(api, users, groupName) {
+  const { owner, reader } = users;
+  const group = await api.rpc(owner, 'authGroups/createGroup', { name: groupName });
+  const { groupId } = group;
+  assert.ok(typeof groupId === 'string' && groupId.length > 0);
+  assert.equal(group.ownerId, owner.principal.userId);
+  const membership = { groupId, username: api.accounts.reader.username };
+  const added = await api.rpc(owner, 'authGroups/addMember', membership);
+  assert.ok(added.memberIds.includes(reader.principal.userId));
+  return groupId;
+}
+
+async function groupWorkspace(api, owner, { groupPath: path, groupId }) {
+  await mkdir(path, { mode: 0o700 });
+  const args = { request: { path } };
+  await denied(api, owner, 'workspace/create', args, 'workspace-read-only');
+  await api.rpc(owner, 'sessionAccessRemote/beginWorkspaceCreation', { scopeId: groupId });
+  const { created, workspace } = await api.rpc(owner, 'workspace/create', args);
+  assert.equal(created, true);
+  assert.ok(workspace.path === path && workspace.workspaceId);
+  await denied(api, owner, 'workspace/create', args, 'workspace-read-only');
+  return workspace.workspaceId;
+}
+
+async function rename(api, user, id, title) {
+  const value = await api.rpc(user, 'session/rename', { request: { sessionId: id, title } });
+  assert.ok(value.title === title && Number.isSafeInteger(value.seq), 'owner rename');
+  return value.seq;
+}
+
+async function namedCreation(api, users, personalIds, group, groupWorkspaceId) {
+  const { owner, reader } = users;
+  const retry = await create(api, owner, groupWorkspaceId, group.id);
+  assert.equal(retry.sessionId, group.id, 'owner retry did not reuse the blank session');
+  assert.ok(retry.agentPreset && retry.agentPreset !== 'minimal', 'probe must request a different preset');
+  const request = { sessionId: group.id, workspaceId: groupWorkspaceId, agentPreset: 'minimal' };
+  await denied(api, reader, 'session/create', { request });
+  await denied(api, owner, 'session/create', { request: { ...request, workspaceId: personalIds.owner } });
+
+  // A native failure must leave neither a claim nor a lock. Two other accounts then
+  // contend for that same fresh ID in different, individually writable workspaces.
+  const id = randomUUID();
+  await gatewayError(api, reader, 'session/create', {
+    workspaceId: personalIds.reader, sessionId: id, cwd: api.root,
+  }, 'gateway/bad-request');
+  const contenders = ['owner', 'outsider'];
+  const results = await Promise.all(contenders.map(role => api.call(users[role], 'session/create', {
+    request: { workspaceId: personalIds[role], sessionId: id },
+  })));
+  const winner = results.findIndex(({ status }) => status === 200);
+  assert.notEqual(winner, -1, 'named create lock did not recover');
+  const result = results[winner].body.result;
+  assert.equal(result.ok, true, 'winning create failed');
+  assert.equal(result.value.sessionId, id);
+  const lost = results[1 - winner];
+  assert.ok((lost.status === 403 || lost.status === 409) && lost.body.code, 'colliding create reached dispatch');
+  const role = contenders[winner];
+  return { id, role, scopeId: 'personal', title: title('Claim') };
+}
+
+async function upload(api, user, sessionId, allowed) {
+  const body = randomBytes(32);
+  const hash = createHash('sha256').update(body).digest('hex');
+  const object = join(process.env.DSH_HOME, 'attachments', 'v1', 'file-objects', hash.slice(0, 2), hash);
+  const url = new URL('/api/session/uploadFileBinary', api.origin);
+  url.searchParams.set('sessionId', sessionId);
+  const response = await fetch(url, {
+    method: 'POST', headers: { cookie: user.cookie, origin: api.origin, 'content-type': 'application/octet-stream' },
+    body, redirect: 'error', signal: AbortSignal.timeout(10_000),
+  });
+  const result = await response.json();
+  if (allowed) {
+    assert.equal(response.status, 200);
+    assert.ok(result.ok && result.value.receiptId && result.value.file.attachmentId === `sha256:${hash}`);
+    assert.equal((await stat(object)).size, body.length);
+  } else {
+    assert.equal(response.status, 403);
+    assert.equal(result.code, 'forbidden');
+    await assert.rejects(stat(object), { code: 'ENOENT' });
+  }
+}
+
+async function rejectWrites(api, user, sessionId) {
+  await denied(api, user, 'session/rename', { request: { sessionId, title: 'Rejected rename' } }, 'not-session-owner');
+  await denied(api, user, 'session/fork', { request: { sessionId } }, 'not-session-owner');
+  await upload(api, user, sessionId, false);
+}
+
+function assertFields(row, session, role) {
+  assert.equal(row.scopeId, session.scopeId, `${role}: scope`);
+  assert.equal(row.writable, role === session.role, `${role}: writer`);
+}
+
+function hasMessage(records, text) {
+  const messages = records.filter(({ event }) => event.type === 'user/message');
+  return messages.length === 1 && messages[0].event.data.source.kind === 'user'
+    && messages[0].event.data.content.some(part => part.type === 'text' && part.text === text);
+}
+
+async function checkReads(api, user, role, session, visible) {
+  const { id: sessionId } = session;
+  const requests = {
+    'sessionAccessRemote/sessionAccess': { sessionId },
+    'session/state': { request: { sessionId } },
+    'session/wait': { request: { sessionId, timeoutMs: 3000 } },
+    'session/projections': { request: { sessionId } },
+    'session/page': { request: { address: address(sessionId) } },
+    'session/events': { request: { address: address(sessionId) } },
+  };
+  for (const [method, args] of Object.entries(requests)) {
+    if (!visible) {
+      await denied(api, user, method, args, 'session-not-readable');
+      continue;
+    }
+    const result = await api.rpc(user, method, args);
+    switch (method) {
+      case 'sessionAccessRemote/sessionAccess': assertFields(result, session, role); break;
+      case 'session/state': assert.equal(result.running, false); break;
+      case 'session/wait': assert.equal(result.reason, 'idle'); break;
+      case 'session/projections': assert.equal(result.kind, 'sequenced'); break;
+      default: {
+        assert.ok(hasMessage(result.records, session.text), `${method}: real marker message`);
+        const lastTitle = result.records.findLast(({ event }) => event.type === 'session/title');
+        assert.ok(lastTitle?.event.data.title === session.title, `${method}: title changed`);
+        assert.ok(!result.records.some(({ event }) => event.type === 'agent-preset/selected'), 'preset changed on denial');
+      }
+    }
+  }
+}
+
+function exactRows(items, expected, label) {
+  assert.equal(items.length, expected.length, `${label}: unexpected row count`);
+  const byId = new Map(items.map(row => [row.sessionId, row]));
+  for (const { id } of expected) assert.ok(byId.has(id), `${label}: missing or duplicate session`);
+  return byId;
+}
+
+async function checkVisibility(api, user, role, state, phase) {
+  const cold = phase === 'cold';
+  const member = role !== 'outsider' && phase !== 'removed';
+  const visible = session => session.scopeId === 'personal' ? role === session.role : member;
+  const expected = state.sessions.filter(visible);
+  const shared = expected.filter(session => session.scopeId === state.groupId);
+  // Before any operation that could warm a restarted session.
+  const library = exactRows(await api.rpc(user, 'sessionAccessRemote/library'), shared, `${role}: library`);
+  for (const session of shared) {
+    const row = library.get(session.id);
+    assert.equal(row.groupId, state.groupId);
+    assert.ok(row.groupName === state.groupName && row.ownerName === api.accounts[session.role].displayName);
+    assert.ok(row.title === (cold ? '' : session.title), `${role}: ${phase} library title`);
+    assert.ok(Number.isFinite(Date.parse(row.updatedAt)) && new Date(row.updatedAt).toISOString() === row.updatedAt);
+  }
+  const rows = exactRows((await list(api, user)).items, expected, `${role}: list`);
+  for (const session of expected) assertFields(rows.get(session.id), session, role);
+  for (const session of state.sessions) {
+    if (!session.text) continue;
+    const readable = visible(session);
+    await checkReads(api, user, role, session, readable);
+    if (!cold) {
+      const search = await api.rpc(user, 'session/search', { request: { query: session.text } });
+      assert.equal(search.hasMore, false);
+      const hits = exactRows(search.items, readable ? [session] : [], `${role}: content search`);
+      if (readable) {
+        const hit = hits.get(session.id);
+        assertFields(hit, session, role);
+        assert.ok(hit.snippet.includes(session.text), `${role}: missing search snippet`);
+      } else assert.ok(!JSON.stringify(search).includes(session.text), `${role}: hidden snippet`);
+    }
+  }
+}
+
+function exactIds(actual, expected, label) {
+  const ids = new Set(actual);
+  assert.ok(actual.length === expected.length && ids.size === actual.length
+    && expected.every(id => ids.has(id)), label);
+}
+
+function visible(role, session, phase) {
+  return session.scopeId === 'personal' ? session.role === role : role !== 'outsider' && phase !== 'removed';
+}
+
+function workspaceFor(state, session) {
+  return session.scopeId === 'personal' ? state.personalIds[session.role] : state.groupWorkspaceId;
+}
+
+function checkWorkspace(row, state, role, sessions) {
+  const personal = row.workspaceId === state.personalIds[role];
+  assert.ok(row.path === (personal ? state.personalPaths[role] : state.groupPath), `${role}: workspace path`);
+  const nested = sessions.filter(session => workspaceFor(state, session) === row.workspaceId);
+  exactIds(row.sessionIds, nested.map(session => session.id), `${role}: workspace membership`);
+}
+
+async function roster(view, state, phase) {
+  const { mux, role } = view;
+  view.workspace = mux.open('workspace/follow');
+  view.control = mux.open('session/control');
+  view.status = mux.open('sessionStatus/follow');
+  view.events = mux.open('$events');
+  view.logs = new Map();
+  const sessions = phase === 'fresh' ? [] : state.sessions.filter(s => visible(role, s, phase));
+  const workspaceIds = [state.personalIds[role]];
+  if (phase !== 'fresh' && phase !== 'removed' && role !== 'outsider') workspaceIds.push(state.groupWorkspaceId);
+  const workspace = await view.workspace.next();
+  assert.equal(workspace.type, 'baseline');
+  exactIds(workspace.value.items.map(row => row.workspaceId), workspaceIds, `${role}: workspace baseline`);
+  for (const row of workspace.value.items) checkWorkspace(row, state, role, sessions);
+  assert.ok(!workspace.value.archivedSessionIds.length && !workspace.value.pinnedSessionIds.length);
+  const control = await view.control.next();
+  assert.equal(control.type, 'baseline');
+  // Control describes attached sessions, not the durable list. Only the group
+  // conversation has been attached by the mixed-library check after a restart.
+  const attached = phase === 'cold' ? sessions.filter(s => s.id === state.groupSessionId) : sessions;
+  exactIds(Object.keys(control.value.projections), attached.map(s => s.id), `${role}: control baseline`);
+  for (const session of attached) {
+    const block = control.value.projections[session.id];
+    assert.ok(Number.isSafeInteger(block.asOfSeq) && block.values.title === session.title, `${role}: control title`);
+  }
+  const status = await view.status.next();
+  assert.equal(status.type, 'baseline');
+  exactIds(status.items.map(item => item.sessionId), phase === 'cold' ? [] : sessions.map(s => s.id),
+    `${role}: reading records`);
+  assert.ok(status.items.every(item => item.manualUnread));
+  const ready = await view.events.next();
+  assert.ok(ready.type === 'ready' && ready.clientId && typeof ready.host.home === 'string');
+}
+
+// Before the create response, the new workspace ID, server-assigned session ID
+// and contested ID's owner are unknown. Check those early frames again at close.
+async function watching(api, users, state, phase, run, selected = roles) {
+  const views = {};
+  try {
+    for (const role of selected) {
+      const inspect = guard(state, role, phase === 'removed');
+      const early = phase === 'fresh' ? [] : undefined;
+      const mux = await connect(api, users[role], frame => { inspect(frame); early?.push(frame); });
+      const view = views[role] = { role, mux, early };
+      await roster(view, state, phase);
+    }
+    return await run(views);
+  } finally {
+    await Promise.all(Object.values(views).map(async ({ role, mux, early }) => {
+      await mux.close();
+      if (early) early.forEach(guard(state, role));
+    }));
+  }
+}
+
+async function journal(view, session, activate) {
+  const stream = view.mux.open('session/follow', { request: {
+    address: address(session.id), activate, assistantStream: true,
+  } });
+  const opening = await stream.next();
+  assert.ok(opening.type === 'snapshot' && opening.header.id === session.id
+    && Number.isSafeInteger(opening.cursor) && Number.isSafeInteger(opening.assistantStream.revision),
+  `${view.role}: journal opening`);
+  if (session.text) assert.ok(hasMessage(opening.records, session.text), `${view.role}: missing journal marker`);
+  view.logs.set(session.id, stream);
+}
+
+async function checkFollow(view, state, phase) {
+  for (const session of state.sessions) {
+    if (visible(view.role, session, phase)) {
+      await journal(view, session, phase !== 'cold');
+    } else {
+      await view.mux.open('session/follow', { request: { address: address(session.id) } }).denied();
+    }
+  }
+  const target = state.sessions.find(s => visible(view.role, s, phase));
+  if (!target) return;
+  const hidden = state.sessions.find(s => !visible(view.role, s, phase));
+  const sessionId = target.id;
+  const unrelated = state.sessions.find(s => s !== target && visible(view.role, s, phase));
+  if (unrelated) {
+    await view.mux.open('session/follow', { request: { address: {
+      kind: 'subagent', mode: 'unknown', parentSessionId: sessionId, childSessionId: unrelated.id,
+    } } }).denied();
+  }
+  for (const args of [
+    { request: { address: address(randomUUID()) } },
+    { sessionId }, { request: { sessionId } }, { request: { address: {} } },
+    { request: { address: address(sessionId), sessionId: hidden.id } },
+    { request: { address: { ...address(sessionId), childSessionId: hidden.id } } },
+    { request: { address: { kind: 'subagent', mode: 'unknown', parentSessionId: sessionId, childSessionId: hidden.id } } },
+    { request: { address: address(sessionId) }, sessionId: hidden.id },
+  ]) await view.mux.open('session/follow', args).denied();
+}
+
+async function updatedWorkspace(view, state, workspaceId, sessions, changed) {
+  let row;
+  await view.workspace.until(frame => {
+    assert.ok(['replace', 'upsert', 'order'].includes(frame.type), 'Unexpected workspace change');
+    row = frame.type === 'replace' ? frame.value.items.find(item => item.workspaceId === workspaceId)
+      : frame.workspace?.workspaceId === workspaceId ? frame.workspace : undefined;
+    return row && changed(row);
+  });
+  checkWorkspace(row, state, view.role, sessions);
+}
+
+async function renamed(api, users, views, session, title) {
+  const seq = await rename(api, users[session.role], session.id, title);
+  for (const view of Object.values(views)) {
+    const journal = view.logs.get(session.id);
+    if (!journal) continue;
+    const update = await view.control.until(frame => frame.sessionId === session.id
+      && frame.changes.some(change => change.key === 'title' && change.val === title));
+    assert.ok(update.type === 'projection' && update.seq === seq, `${view.role}: title projection cut`);
+    const entry = await journal.until(frame => frame.type === 'event' && frame.event.seq >= seq);
+    assert.ok(entry.event.seq === seq && entry.event.type === 'session/title' && entry.event.data.title === title,
+      `${view.role}: live title event`);
+  }
+}
+
+async function marked(api, user, views, session) {
+  await api.rpc(user, 'sessionStatus/mark', { sessionId: session.id, action: { type: 'unread' } });
+  for (const view of Object.values(views)) {
+    if (!view.logs.has(session.id)) continue;
+    const frame = await view.status.next();
+    assert.ok(frame.type === 'changed' && frame.state.sessionId === session.id && frame.state.manualUnread,
+      `${view.role}: live reading record`);
+  }
+}
+
+async function liveCreates(api, users, state, views, personal, group, reader, outsider) {
+  const committed = [];
+  async function discover(session) {
+    committed.push(session);
+    for (const view of Object.values(views)) {
+      if (!visible(view.role, session)) continue;
+      await updatedWorkspace(view, state, workspaceFor(state, session), committed, row => row.sessionIds.includes(session.id));
+      const projection = await view.control.until(frame => frame.sessionId === session.id);
+      assert.ok(projection.type === 'projection' && Number.isSafeInteger(projection.seq) && projection.changes.length,
+        `${view.role}: committed projection`);
+      await view.events.until(frame => frame.type === 'emit' && frame.event === 'api-session/added'
+        && frame.args.length === 1 && frame.args[0].sessionId === session.id);
+      await journal(view, session, true);
+    }
+  }
+  async function createNamed(session) {
+    const result = await create(api, users[session.role], workspaceFor(state, session), session.id);
+    assert.ok(result.sessionId === session.id, 'named create');
+    await discover(session);
+  }
+
+  await createNamed(personal);
+  state.groupWorkspaceId = await groupWorkspace(api, users.owner, state);
+  const workspaceId = state.groupWorkspaceId;
+  for (const role of ['owner', 'reader', 'admin']) {
+    await updatedWorkspace(views[role], state, workspaceId, committed, () => true);
+  }
+  await createNamed(group);
+  const claim = await namedCreation(api, users, state.personalIds, group, workspaceId);
+  state.sessions.push(claim);
+  await discover(claim);
+  await createNamed(reader);
+  const { sessionId } = await create(api, users.reader, workspaceId);
+  assert.ok(sessionId && sessionId !== group.id, 'member must receive a distinct server-generated ID');
+  const other = { id: sessionId, role: 'reader', scopeId: state.groupId, title: title('Member') };
+  state.sessions.push(other);
+  await discover(other);
+  // This is always the outsider's own positive sentinel, regardless of who
+  // won the named-create race. No sleep can prove exclusion on a live source.
+  await createNamed(outsider);
+  await api.rpc(users.owner, 'workspace/rename', { request: { workspaceId, title: state.workspaceTitle } });
+  for (const role of ['owner', 'reader', 'admin']) {
+    await updatedWorkspace(views[role], state, workspaceId, committed, row => row.title === state.workspaceTitle);
+  }
+  for (const session of committed) {
+    await renamed(api, users, views, session, session.title);
+    await marked(api, users[session.role], views, session);
+  }
+  // A read-only member may acknowledge the shared record; a foreign reader
+  // must not reach even the native existence check.
+  await marked(api, users.reader, views, group);
+  for (const sessionId of [undefined, personal.id, group.id, randomUUID()]) {
+    await denied(api, users.outsider, 'sessionStatus/mark', { sessionId, action: { type: 'unread' } }, 'session-not-readable');
+  }
+  return other;
+}
+
+async function membershipChanges(api, users, state, views, group, other, outsider) {
+  const { owner, reader } = users;
+  const membership = { groupId: state.groupId, username: api.accounts.reader.username };
+  const removed = await api.rpc(owner, 'authGroups/removeMember', membership);
+  assert.ok(!removed.memberIds.includes(reader.principal.userId));
+  await views.reader.mux.closed(4003);
+  const continuing = { owner: views.owner, admin: views.admin, outsider: views.outsider };
+  await denied(api, reader, 'session/create', { request: { workspaceId: state.groupWorkspaceId } }, 'workspace-not-readable');
+  await rejectWrites(api, reader, group.id);
+  await rejectWrites(api, reader, other.id);
+  await renamed(api, users, continuing, group, state.removedTitle);
+  await checkVisibility(api, reader, 'reader', state, 'removed');
+  await watching(api, users, state, 'removed', async isolated => {
+    await checkFollow(isolated.reader, state, 'removed');
+    await renamed(api, users, continuing, group, group.title);
+    await marked(api, owner, continuing, group);
+    const own = state.sessions.find(s => s.role === 'reader' && s.scopeId === 'personal');
+    await marked(api, reader, isolated, own);
+    const restored = await api.rpc(owner, 'authGroups/addMember', membership);
+    assert.ok(restored.memberIds.includes(reader.principal.userId));
+    await isolated.reader.mux.closed(4002);
+  }, ['reader']);
+  await marked(api, users.outsider, continuing, outsider);
+  await marked(api, owner, continuing, group);
+  await checkVisibility(api, reader, 'reader', state, 'restored');
+  await watching(api, users, state, 'restored', async restored => {
+    await checkFollow(restored.reader, state, 'restored');
+    const logout = await api.request('/api/auth/logout', reader, {});
+    assert.ok(logout.ok);
+    await restored.reader.mux.closed(1001);
+    assert.equal((await api.request('/', reader)).status, 401);
+  }, ['reader']);
+}
+
+export async function sessions(api, markers) {
+  const users = await signIn(api);
+  const { owner, reader, admin, outsider } = users;
+  const { personalIds, personalPaths } = await personalWorkspaces(api, users);
+  await denied(api, owner, 'session/create', { request: {} }, 'workspace-required');
+  await denied(api, reader, 'session/create', { request: { workspaceId: personalIds.owner } }, 'workspace-not-readable');
+  const groupName = title('Shared');
+  const groupId = await createGroup(api, users, groupName);
+  const personal = { ...markers.personal, role: 'owner', scopeId: 'personal', title: title('Private') };
+  const group = { ...markers.group, role: 'owner', scopeId: groupId, title: title('Conversation') };
+  const privateFor = role => ({ ...markers[role], role, scopeId: 'personal', title: title(role) });
+  const ownReader = privateFor('reader');
+  const ownOutsider = privateFor('outsider');
+  const state = {
+    personalIds, personalPaths, groupId, groupName, groupPath: join(api.root, 'work', 'shared-workspace'),
+    workspaceTitle: title('Workspace'), removedTitle: title('While removed'),
+    groupSessionId: group.id, groupTitle: group.title,
+    sessions: [personal, group, ownReader, ownOutsider],
+  };
+  const other = await watching(api, users, state, 'fresh', views =>
+    liveCreates(api, users, state, views, personal, group, ownReader, ownOutsider));
+  await protocol(api, outsider, guard(state, 'outsider'), ownOutsider.id);
+  await events(api, users, state, markers);
+  await upload(api, owner, group.id, true);
+  const groupRequest = { request: { workspaceId: state.groupWorkspaceId } };
+  await denied(api, admin, 'session/create', groupRequest, 'workspace-read-only');
+  await denied(api, outsider, 'session/create', groupRequest, 'workspace-not-readable');
+  await rejectWrites(api, owner, other.id);
+  for (const user of [reader, admin, outsider]) {
+    await rejectWrites(api, user, personal.id);
+    await rejectWrites(api, user, group.id);
+  }
+  await denied(api, reader, 'session/events', {
+    sessionId: group.id, request: { address: address(personal.id) },
+  }, 'session-not-readable');
+  const childRequest = childSessionId => ({
+    address: { kind: 'subagent', mode: 'unknown', parentSessionId: group.id, childSessionId },
+  });
+  await denied(api, reader, 'session/events', { request: childRequest(personal.id) }, 'session-not-readable');
+  await gatewayError(api, reader, 'session/events', childRequest(other.id), 'subagent/unauthorized');
+  const noTitle = await api.rpc(owner, 'session/search', { request: { query: group.title } });
+  assert.equal(noTitle.items.length, 0, 'native search matched title-only content');
+  api.diag('Native search: bounded below 20 results; hasMore precedes enterprise row filtering.');
+  for (const role of roles) await checkVisibility(api, users[role], role, state, 'live');
+  await watching(api, users, state, 'live', async views => {
+    for (const role of roles) await checkFollow(views[role], state, 'live');
+    await membershipChanges(api, users, state, views, group, other, ownOutsider);
+  });
+  return state;
+}
+
+export async function persisted(api, state) {
+  const users = await signIn(api);
+  for (const role of roles) await checkVisibility(api, users[role], role, state, 'cold');
+  // The browser should see one named live row alongside the other cold library row.
+  await rename(api, users.owner, state.groupSessionId, state.groupTitle);
+  const rows = await api.rpc(users.reader, 'sessionAccessRemote/library');
+  const shared = state.sessions.filter(session => session.scopeId === state.groupId);
+  const library = exactRows(rows, shared, 'mixed live and cold library');
+  assert.ok(library.get(state.groupSessionId).title === state.groupTitle, 'reader sees live title');
+  await watching(api, users, state, 'cold', async views => {
+    for (const role of roles) await checkFollow(views[role], state, 'cold');
+  });
+}

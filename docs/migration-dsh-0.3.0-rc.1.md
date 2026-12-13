@@ -1,9 +1,9 @@
 # Migration Architecture — DeepSeek Harness 0.3.0-rc.1
 
-Status: active. This record is the durable migration architecture for moving
-`@duiba/dsh-web-enterprise` from the DeepSeek Harness (dsh) runtime it was
-built against onto the mandated baseline. Every claim below was verified
-against source on 2026-12-13; citations name file and line at the cited tree.
+Status: M3 runtime and browser acceptance complete. **Multi-tenant release
+blocked:** live streams exposed synthetic private and group messages to a
+nonmember. See [M4 release gate](#m4-release-gate). Source citations refer
+to the pinned Harness tree; the M3 results use the published CLI.
 
 ## Baseline pin
 
@@ -12,13 +12,11 @@ against source on 2026-12-13; citations name file and line at the cited tree.
 | Mandated baseline | dsh `dsh-v0.3.0-rc.1` |
 | Pinned commit | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` (2026-12-12, "Merge pull request #10360 … worktree-release-dsh-0.3.0-rc.1") |
 | Previous line | `dsh-v0.2.2-rc.5` = `9c2670d3bce5275e0d1610272958121af87787bb` (plugin's current minimum engine) |
-| Local runtime at time of writing | dsh `0.1.1-rc.2` installed under `~/.dsh/profiles` (profile `web`) |
+| Acceptance runtime | `@deepseek-ai/dsh@0.3.0-rc.1`, isolated web profile, Linux x64 |
 | Upstream tree used for verification | shallow clone of the tag at `/tmp/dsh-rc1` (reproducible: `git clone --depth 1 --branch dsh-v0.3.0-rc.1 https://github.com/deepseek-ai/DeepSeek-Harness.git`) |
 
-The local `~/.dsh` runtime is older than both the plugin's declared engine
-floor and the mandated baseline. Runtime-level acceptance on rc.1 therefore
-requires installing an rc.1 dsh build; it is tracked as an open gate below,
-not assumed.
+The global CLI also reports `0.3.0-rc.1`. Acceptance uses neither the global
+installation nor a workstation profile.
 
 ## Mandate sources — record of absence
 
@@ -49,7 +47,7 @@ Symbol-level checks against `/tmp/dsh-rc1` (tag `dsh-v0.3.0-rc.1`):
 |---|---|---|
 | `Peer` (class), constructor `{principal, interactions}`, `dispose()` | `packages/client/connection/src/peer.ts:26-58` | Compatible. `interactions` defaults to `'answer'`; `PeerOptions.principal` accepts the plugin's `{kind:"owner", ...principal}`. |
 | `API_PATH` | `packages/client/connection/src/api-path.ts:7` | `'/api'`, unchanged. |
-| `RpcId`, `clientRequestSchema` | `packages/client/connection/src/index.ts:38,43` | Both exported. `clientRequestSchema` is imported but unused by the carrier (dead import; see M1). |
+| `RpcId`, `clientRequestSchema` | `packages/client/connection/src/index.ts:38,43` | Both exported. M1 removed the unused schema import. |
 | `Service` (cordis) | vendored `vendor/cordis` at rc.1 is `@deepseek-ai/cordis@4.2.0`; npm `~4.2.0` publishes the same line | Compatible; `Service` is the base class the plugin extends. |
 | `defineDomain`, `domainTable` | `packages/storage/storage-domain` | Exported at rc.1; typed against `zod` (`src/spec.ts:11`). |
 | `Remote`, `TypertRemoteService` | `packages/typert/protocol` | Exported at rc.1. |
@@ -86,7 +84,7 @@ compatibility at install/restart:
 - the plugin's former range `>=0.2.2-rc.5 <0.3.0` already admitted
   `0.3.0-rc.1` (the gate includes prereleases, and `0.3.0-rc.1` sorts below
   stable `0.3.0`), but excluded stable `0.3.0` and later `0.3.x`. M1 widened
-  it to `>=0.2.2-rc.5 <0.4.0` so the whole verified `0.3.x` line passes the
+  it to `>=0.2.2-rc.5 <0.4.0` so the whole `0.3.x` line passes the
   gate. Because prereleases are included, `0.4.0-rc.1`-line runtimes also
   satisfy the range; each such line still needs its own acceptance pass
   (M2 pattern) before a stable `0.4.0` claim.
@@ -188,28 +186,107 @@ index-read projection is unchanged.
   against published rc.1 packages in a profile-shaped tree (29 tests: 28
   pass, 1 environment skip outside a dsh profile); independently
   security-reviewed twice (all findings fixed or explicitly residual).
-- **M3 — Runtime acceptance on an rc.1 profile.** Install an rc.1 dsh build
-  (Node ≥ 26.13.1), add the plugin to a scratch profile, and exercise:
-  login/logout, 401/403 fence behavior, mux stream admission, session
-  list/search projection, Personal Workspace provisioning, group sharing,
-  admin console, and the rc.1 client stack (React 19, dynamic UI packages —
-  `lib/client.js` has not been rebuilt against them). Blocked on obtaining a
-  runnable rc.1 runtime (see Open gates).
-- **M4 — Per-frame stream visibility.** Filter mux stream frames by
-  `sessionAccess` where the upstream protocol allows it, without breaking
-  owner-peer waterfall delivery. Requires an upstream-aligned design; do not
-  start before M3 establishes the behavioral baseline.
+- **M3 — Packed web profile and browser acceptance (done).** See below.
+- **M4 — Per-frame stream visibility (open, release blocker).** Enforce
+  visibility without breaking owner-peer approval and question delivery.
 
-## Open gates
+## M3 results
 
-1. No runnable rc.1 dsh runtime on this workstation (installed: 0.1.1-rc.2).
-   M2 needs one; building upstream from source requires `pnpm install` plus
-   `build:artifacts` in the rc.1 tree (heavy but feasible) or a published
-   rc.1 `dsh` CLI install once available.
-2. The mandated `.agents/` specifications named in the task do not exist in
-   any reachable tree (see above). If they surface later, this record must be
-   re-checked against them before M2.
-3. `lib/client.js` (merged browser bundle, ~465 KB, 13k lines) is built from
-   the unavailable original monorepo. Its rc.1 compatibility is asserted only
-   at the module-registration level (smoke tests); any client-side contract
-   drift will surface in M3's browser pass.
+The three focused test files passed (36 tests, zero skips). The separate
+packed-profile test passed across four boots: normal, access provider
+disabled, message/search fixture, and restart without overlays. The CLI
+installed the checkout tarball after `dsh-base` and `dsh-web-app` without a
+version exemption. No Harness changes, model credentials or model calls.
+
+- The only advertised entry was the token-free `/login`. Anonymous `/`
+  and protected RPCs returned 401; untrusted Host and Origin returned 403.
+  Login, cookie attributes, member/admin separation, logout, disable and
+  re-login passed. Mux admission, `$events` readiness and revocation close
+  code 1001 passed. With access disabled, protected RPC, upload and mux
+  returned 503 while login remained available.
+- Personal directories were stable and mode 0700. Unary list, targeted
+  reads, group sharing, sole-writer restrictions and membership removal
+  passed. Independent review led to regression cases for membership loss
+  during named creation and workspace reservation cleanup after refusal.
+- The search boot enabled `session-query-sqlite` in memory at `first-search`
+  and appended real synthetic user messages to two designated sessions.
+  Authorized users found message text, not title-only markers; hidden rows
+  and snippets were excluded. This does not test search enabled by default
+  or pagination: fewer than 20 hits, and `hasMore` precedes row filtering.
+  Restart retained ownership, visibility and deduplicated cold/live library
+  rows with valid timestamps.
+- Chromium 141.0.7390.37 exercised admin, outsider, owner and reader logins,
+  settings, member creation, sign-out, workspace control visibility,
+  single/multiple group selection, cancel, retry after a lost reservation
+  response and an interrupted create, directory adoption, library navigation
+  and writable versus read-only composers. The picker was driven from the
+  sidebar, not independently from each of the other two slot locations.
+  Admin, directory and reader screenshots were inspected in scratch storage.
+
+## Reproduce M3
+
+Run in Bash from the checkout with npm, network access and Chromium's
+system libraries. All installs and profile data are private to this run.
+The runner reports the tarball's SHA-512 integrity and both lockfile
+SHA-256 digests; the profile lock references the temporary tarball path.
+The observed run used the Playwright Chromium download unpacked with
+`unzip` and `RC1_CHROMIUM` pointing at `chrome-linux/chrome` after the
+installer stalled during extraction. The standard installer is shown here.
+
+```bash
+(
+set -eu
+umask 077
+PLUGIN="$PWD"
+ROOT=$(mktemp -d)
+trap 'rm -rf -- "$ROOT"' EXIT
+mkdir -p "$ROOT"/{home,dsh,agents,config,data,cache,state,tmp,pnpm,work,runtime}
+env -i ROOT="$ROOT" PLUGIN="$PLUGIN" HOME="$ROOT/home" \
+  PATH="$(dirname "$(node -p 'process.execPath')"):/usr/bin:/bin" \
+  DSH_HOME="$ROOT/dsh" DSH_AGENTS_HOME="$ROOT/agents" DSH_TELEMETRY_DISABLED=1 \
+  XDG_CONFIG_HOME="$ROOT/config" XDG_DATA_HOME="$ROOT/data" \
+  XDG_CACHE_HOME="$ROOT/cache" XDG_STATE_HOME="$ROOT/state" \
+  TMPDIR="$ROOT/tmp" npm_config_cache="$ROOT/cache/npm" PNPM_HOME="$ROOT/pnpm" \
+  PLAYWRIGHT_BROWSERS_PATH="$ROOT/browsers" bash -eu <<'RUN'
+cd "$ROOT/work"
+npm install --prefix "$ROOT/node" --ignore-scripts --no-audit --no-fund --save-exact node-linux-x64@26.13.1
+export PATH="$ROOT/node/node_modules/node-linux-x64/bin:$PATH"
+npm install --prefix "$ROOT/runtime" --no-audit --no-fund --save-exact \
+  @deepseek-ai/dsh@0.3.0-rc.1 pnpm@11.28.5 ws@8.21.3 playwright@1.56.1
+export PATH="$ROOT/runtime/node_modules/.bin:$PATH"
+playwright install chromium
+export CLI="$ROOT/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js"
+mkdir "$ROOT/runtime/check"
+cp -R "$PLUGIN"/{package.json,cordis.patch.yml,lib,test,acceptance} "$ROOT/runtime/check/"
+cd "$ROOT/runtime/check"
+node --test --test-reporter=spec test/{admission,auth-smoke,smoke}.test.mjs
+node --test --test-reporter=spec acceptance/rc1.mjs
+RUN
+# Inspect the synthetic admin, picker and reader captures before cleanup.
+printf 'Screenshots: %s/{admin,picker,reader}.png\n' "$ROOT"
+read -r -p 'Press Enter to delete the scratch tree. '
+)
+```
+
+## M4 release gate
+
+The M3 runner records stream visibility separately from its functional
+assertions. **A passing M3 test does not mean stream isolation.** An
+authenticated outsider observed all four leaks:
+
+| Endpoint | Observed outside the authorized group |
+|---|---|
+| `workspace/follow` | Foreign Personal Workspaces, group workspace, private and group session IDs |
+| `session/control` | Private and group session projections |
+| `session/follow` | Private and group snapshots with synthetic message bodies |
+| `$events` | Private ID, owner's path and message marker during creation |
+
+The stock sidebar showed foreign workspaces. Initial session restoration
+also attempted forbidden creates (403); requests in flight during sign-out
+could return 401 or fail to fetch. The runner reports these separately
+from client activation errors. Do not relax write checks to silence them.
+M4 must cover subscriptions, initial snapshots, later events and changes
+in membership. Until then, keep different trust domains on separate
+instances and storage. Non-root deployments and a broader client transport
+migration were not tested. The missing `.agents/` specifications remain
+unavailable; recheck this record if they surface.
