@@ -4,9 +4,10 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { get } from 'node:http';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { addAbortSignal } from 'node:stream';
+import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
@@ -17,10 +18,16 @@ import {
 	rejectHostCapabilities, rejectOperations, rejectPluginAccess, rejectReferenceAccess, rejectSettingsAtAdmission,
 } from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
+import { directCases, validateDirectCases } from './rc1-direct-cases.mjs';
+import { directSignal } from './rc1-direct-registry.mjs';
+import {
+	checkGuest, checkInvalidated, checkLogout, checkSession, checkShell, checkSignedIn, checkTrustedHost, checkUnavailable, readLogin,
+} from './rc1-direct.mjs';
 import { browserMinimums, roleCases, unaryCases } from './rc1-unary-cases.mjs';
 import { createRoleEvidence, unarySignal, usersOutcome, validateCases } from './rc1-unary.mjs';
 
 const casesById = validateCases(unaryCases, roleCases, browserMinimums);
+validateDirectCases(directCases);
 
 const { ROOT: root, PLUGIN: plugin, CLI: cli, DSH_HOME: home } = process.env;
 const cwd = join(root, 'work');
@@ -61,13 +68,15 @@ function install(diag) {
 	diag(`plugin ${pack.integrity}; lock SHA256 runtime ${digest(join(root, 'runtime/package-lock.json'))}, profile ${digest(join(profile, 'pnpm-lock.yaml'))}`);
 }
 
-async function boot(diag, exercise, patch, { waitForImages = false, settings, unary = false } = {}) {
+async function boot(diag, exercise, patch, { waitForImages = false, settings, unary = false, direct = false, trustedHost } = {}) {
 	const args = [cli, '--profile', 'web'];
 	if (patch) {
 		const path = join(cwd, 'overlay.json');
 		writeFileSync(path, JSON.stringify(patch));
 		args.push('--patch', path);
 	}
+	// The launcher stops parsing its own flags at the first web app option.
+	if (trustedHost) args.push('--trusted-host', trustedHost);
 	const child = spawn(process.execPath, [...args, '--host', '127.0.0.1', '--port', '0', '--no-open'], {
 		cwd, stdio: ['ignore', 'pipe', 'pipe'],
 		env: {
@@ -80,6 +89,7 @@ async function boot(diag, exercise, patch, { waitForImages = false, settings, un
 	let imagesReady = !waitForImages;
 	let settingsReady = !settings;
 	let waiting = unary;
+	let waitingDirect = direct;
 	let failure;
 	const fail = message => {
 		failure ??= new Error(message);
@@ -91,14 +101,17 @@ async function boot(diag, exercise, patch, { waitForImages = false, settings, un
 			if (/(enterprise|auth-local|session-access).*(failed|pending|inactive|did not activate)/i.test(line)) fail('enterprise activation failed');
 			if (line === 'rc1: image seeds failed') return fail('image fixture setup failed');
 			if (line === 'rc1: settings fixture failed') return fail('settings fixture setup failed');
-			let unaryReady;
+			let unaryReady, directReady;
 			try {
 				unaryReady = unarySignal(line, input === child.stdout, waiting, casesById);
+				directReady = directSignal(line, input === child.stdout, waitingDirect);
 			} catch (error) {
 				return fail(error.message);
 			}
 			if (unaryReady) {
 				waiting = false;
+			} else if (directReady) {
+				waitingDirect = false;
 			} else if (line === 'rc1: settings fixture ready') {
 				if (input !== child.stdout || settingsReady) return fail('unexpected settings readiness signal');
 				settingsReady = true;
@@ -109,7 +122,7 @@ async function boot(diag, exercise, patch, { waitForImages = false, settings, un
 				if (input !== child.stdout || webOrigin || !/^dsh web: http:\/\/127\.0\.0\.1:\d+\/login$/.test(line)) return fail('invalid or duplicate web entry');
 				webOrigin = new URL(line.slice(9)).origin;
 			} else return;
-			if (webOrigin && imagesReady && settingsReady && !waiting) ready.resolve(webOrigin);
+			if (webOrigin && imagesReady && settingsReady && !waiting && !waitingDirect) ready.resolve(webOrigin);
 		});
 	}
 	let stopping = false;
@@ -134,21 +147,17 @@ async function boot(diag, exercise, patch, { waitForImages = false, settings, un
 }
 
 function client(origin, diag) {
-	function request(path, user, body, headers = {}) {
+	function request(path, user, body, headers = {}, method = body === undefined ? 'GET' : 'POST') {
 		return fetch(origin + path, {
-			redirect: 'manual', signal: AbortSignal.timeout(10000),
+			method, redirect: 'manual', signal: AbortSignal.timeout(10000),
 			headers: { origin, ...(user && { cookie: user.cookie }), ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
-			...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }),
+			body: body instanceof Uint8Array ? body : JSON.stringify(body),
 		});
 	}
 	async function login({ username, password }) {
-		const res = await request('/api/auth/login', null, { username, password });
-		assert.equal(res.status, 200, `login ${username}`);
-		const header = res.headers.get('set-cookie');
-		assert.ok(/^dsh_session=[^;]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=[1-9]\d*$/.test(header), 'session cookie attributes');
-		const { authenticated, principal } = await res.json();
-		assert.ok(authenticated && principal.username === username);
-		return { principal, cookie: header.split(';')[0] };
+		const res = await request('/api/auth/login', null, { username, password })
+			.catch(() => { throw new Error('direct-login'); });
+		return readLogin(res, username, diag);
 	}
 	async function call(user, method, args = {}) {
 		const rpcId = randomUUID();
@@ -189,9 +198,20 @@ function client(origin, diag) {
 }
 
 async function deniedSocket(ws, status) {
-	const [, response] = await once(ws, 'unexpected-response', { signal: AbortSignal.timeout(6000) });
-	response.resume();
-	assert.equal(response.statusCode, status);
+	const messages = { 401: 'unauthorized', 403: 'forbidden', 503: 'service unavailable' };
+	let response;
+	try {
+		const signal = AbortSignal.timeout(6000);
+		[, response] = await once(ws, 'unexpected-response', { signal });
+		const { headers } = response;
+		assert.ok(response.statusCode === status && headers['cache-control'] === 'no-store'
+			&& headers['content-type']?.split(';')[0] === 'text/plain' && headers.connection === 'close'
+			&& headers.location === undefined && headers['set-cookie'] === undefined
+			&& await text(addAbortSignal(signal, response)) === messages[status]);
+	} catch {
+		response?.destroy();
+		throw new Error('direct-mux-refusal');
+	}
 }
 
 async function rejectAtAdmission(api, user, admission) {
@@ -204,24 +224,14 @@ async function rejectAtAdmission(api, user, admission) {
 }
 
 async function admission(api, evidence) {
-	const { origin, request, login, rpc, call, socket, stream } = api;
+	const { login, rpc, call, socket, stream } = api;
 	const revoked = user => rejectAtAdmission(api, user, { status: 401 });
-	assert.equal((await request('/login')).status, 200);
-	assert.deepEqual(await (await request('/api/auth/session')).json(), { authenticated: false });
-	for (const path of ['/', '/api/session/list']) assert.equal((await request(path)).status, 401);
+	await checkGuest(api, password());
 	await revoked();
 	const foreign = 'https://untrusted.invalid';
-	const [untrusted] = await once(get(origin, { headers: { host: 'untrusted.invalid' }, signal: AbortSignal.timeout(5000) }), 'response');
-	untrusted.resume();
-	assert.equal(untrusted.statusCode, 403);
-	assert.equal((await request('/', null, undefined, { origin: foreign })).status, 403);
-	assert.equal((await request('/api/auth/login', null, { username: 'admin', password: password() })).status, 401);
 	const admin = await login(accounts.admin);
 	await rejectAtAdmission(api, admin, { status: 403, origin: foreign });
-	const redirect = await request('/login', admin);
-	assert.equal(redirect.status, 302);
-	assert.equal(redirect.headers.get('location'), '/');
-	assert.ok((await (await request('/', admin)).text()).includes('__DSH_BOOT__'));
+	await checkSignedIn(api, admin);
 	for (const account of [accounts.owner, accounts.reader, accounts.outsider]) {
 		await rpc(admin, 'authAdmin/createUser', { ...account, roles: ['member'] });
 	}
@@ -235,11 +245,11 @@ async function admission(api, evidence) {
 	await stream(admin, '$events', {}, async (value, ws) => {
 		assert.ok(value.type === 'ready' && value.clientId);
 		const closed = once(ws, 'close', { signal: AbortSignal.timeout(5000) });
-		const logout = await request('/api/auth/logout', admin, {});
-		assert.ok(logout.headers.get('set-cookie')?.endsWith('Max-Age=0'));
+		await checkLogout(api, admin);
 		assert.equal((await closed)[0], 1001);
 	});
-	assert.equal((await request('/', admin)).status, 401);
+	await checkLogout(api, undefined);
+	await checkInvalidated(api, admin);
 	await deniedSocket(socket(admin), 401);
 	await revoked(admin);
 	const fresh = await login(accounts.admin);
@@ -251,24 +261,30 @@ async function admission(api, evidence) {
 		await update(true);
 		assert.equal((await closed)[0], 1001);
 	});
-	assert.equal((await request('/', member)).status, 401);
+	await checkInvalidated(api, member);
 	await revoked(member);
-	assert.equal((await request('/', fresh)).status, 200);
+	await checkSession(api, fresh, true);
+	await checkShell(api, fresh);
 	await update(false);
-	assert.equal((await request('/', member)).status, 401);
+	await checkInvalidated(api, member);
 	await revoked(member);
-	await login(accounts.reader);
+	await checkSession(api, await login(accounts.reader), true);
 }
 
 async function withoutAccess(api) {
 	const user = await api.login(accounts.owner);
-	assert.equal((await api.request('/api/session/list', user, {})).status, 503);
+	await checkUnavailable(api, user);
 	await rejectAtAdmission(api, user, { status: 503 });
 	await deniedSocket(api.socket(user), 503);
 }
 
 test('packed rc.1 web profile', async t => {
-	const diag = message => t.diagnostic(message);
+	const caches = new Set();
+	const diag = (message, cache) => {
+		if (cache === undefined) return t.diagnostic(message);
+		if (!caches.has(message)) t.diagnostic(`Direct ${message} cache: ${cache}`);
+		caches.add(message);
+	};
 	const evidence = createRoleEvidence(roleCases);
 	install(diag);
 	await boot(diag, api => admission(api, evidence));
@@ -289,7 +305,10 @@ test('packed rc.1 web profile', async t => {
 		label: hex(), token: hex(), marker: hex(), present: `M9_PRESENT_${hex()}`, absent: `M9_ABSENT_${hex()}`,
 	};
 	let state;
-	await boot(diag, async api => { state = await sessions(api, markers, settings, evidence); }, [
+	await boot(diag, async api => {
+		await checkTrustedHost(api);
+		state = await sessions(api, markers, settings, evidence);
+	}, [
 		{ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
 		{ id: 'ui-plugin-manager', disabled: false, config: { registryProbeEnabled: false } },
 		{ id: 'session-reference', disabled: false, config: { maxReferenceBytes: 65536 } },
@@ -299,11 +318,13 @@ test('packed rc.1 web profile', async t => {
 				config: { label: settings.label, token: settings.token } },
 			referenceFixture('enabled'),
 		] },
-	], { waitForImages: true, settings });
+	], { waitForImages: true, settings, trustedHost: 'm13.invalid' });
 	await boot(diag, api => defaultReferences(api, state), [{ insert: [
 		referenceFixture('default'),
 		{ id: 'm12-unary', name: new URL('./rc1-unary-fixture.mjs', import.meta.url).href },
-	] }], { unary: true });
+		{ id: 'm13-direct', name: new URL('./rc1-direct-fixture.mjs', import.meta.url).href },
+	] }], { unary: true, direct: true });
+	diag('Direct WebServer registrations and idle listener counts matched');
 	diag('Observed default web configuration: unary registrations match the reviewed bindings');
 	diag('Reference discovery refused; private seed expanded only with the resolver re-enabled');
 	await boot(diag, async api => {

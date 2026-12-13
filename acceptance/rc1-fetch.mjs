@@ -40,7 +40,7 @@ function checkDenial(body, code) {
 }
 
 // WebServer admission runs before the enterprise JSON carrier and replies in plain text.
-async function refused(response, method, admission) {
+export async function refused(response, method, admission) {
   checkResponse(response, admission?.status ?? 403, !!admission);
   if (method === 'HEAD') {
     assert.equal((await response.bytes()).length, 0);

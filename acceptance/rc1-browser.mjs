@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { chromium } from 'playwright'
+import { createDirectBrowser } from './rc1-direct-browser.mjs'
 import { checkNoticeResult, noticeArgs, noticeNamespace } from './rc1-fetch.mjs'
 import { cardSample, pluginMethods } from './rc1-plugin-cases.mjs'
 import { browserMinimums, roleCases, unaryCases } from './rc1-unary-cases.mjs'
@@ -22,9 +23,138 @@ const selectedSession = (page, id) => page.locator(`[data-row-key="session:${id}
 const referenceChip = page => page.locator('[data-composer-chip="reference"]')
 const plugins = /^(插件|Plugins)$/
 const globalPanels = page => page.getByRole('navigation', { name: /^(全局面板|Global panels)$/ })
+const pageTimeout = 6000
+
+function directResponse(response, mime) {
+  const headers = response.headers()
+  return response.status() === 200 && !response.request().redirectedFrom() && !Object.hasOwn(headers, 'location')
+    && headers['content-type']?.split(';', 1)[0].trim().toLowerCase() === mime
+}
+
+// Enroll at request start: a late response from an earlier document cannot
+// establish a witness for this one, even when both requests have the same URL.
+function observeDirect(page, origin, role, username, fail) {
+  const proof = createDirectBrowser(role)
+  const root = `${origin}/`
+  const login = `${origin}/api/auth/login`
+  const logout = `${origin}/api/auth/logout`
+  const session = `${origin}/api/auth/session`
+  const bootOperation = role === 'new member' ? 'settings/describe' : `${access}workspaceCreationScopes`
+  const operation = `${origin}/api/${bootOperation}`
+  let current
+
+  page.on('request', request => {
+    const stage = current
+    if (!stage) return
+    try {
+      const url = request.url()
+      if (!url.startsWith(root) || request.frame() !== page.mainFrame()) return
+      const { results, kind } = stage
+      if (kind === 'logout') {
+        if (url !== logout || request.method() !== 'POST') return
+      } else if (url === login && request.method() === 'POST') {
+        if (kind !== 'login' || results.has(root)) return
+      } else if (url === operation && request.method() === 'POST') {
+        // A prior document's outstanding settings or scope request cannot satisfy observe().
+        if (results.has(root)) stage.requests.add(request)
+        return
+      } else {
+        if (request.method() !== 'GET') return
+        if (url === root && request.isNavigationRequest()) {
+          if (results.has(root)) return fail()
+        } else {
+          if (!results.has(root)) return
+          if (url !== session) {
+            if (request.resourceType() !== 'script') return
+            if (!url.startsWith(`${root}plugins/`) && !/^\/assets\/.*\.js$/.test(new URL(url).pathname)) return
+          }
+        }
+      }
+      // The first session probe (or script request) owns its result even if
+      // another component makes a successful duplicate request.
+      if (results.has(url)) return
+      results.set(url, undefined)
+      stage.requests.add(request)
+    } catch {
+      fail()
+    }
+  })
+
+  function capture(stage, url, valid) {
+    stage.results.set(url, valid)
+    stage.notify?.()
+  }
+  page.on('response', response => {
+    const stage = current
+    if (!stage || stage.kind === 'logout') return
+    try {
+      if (!stage.requests.has(response.request())) return
+      const url = response.url()
+      if (url === operation) return // The unary waiter owns this response.
+      const mime = url === root ? 'text/html' : url === login || url === session ? 'application/json' : 'text/javascript'
+      const valid = directResponse(response, mime)
+      if (url !== session || !valid) return capture(stage, url, valid)
+      stage.session = response.json()
+        .then(body => body?.authenticated === true && body.principal?.username === username)
+        .catch(() => false)
+        .then(ok => capture(stage, url, ok))
+    } catch {
+      fail()
+    }
+  })
+
+  return {
+    begin(kind) {
+      const token = proof.begin(kind)
+      current = { kind, requests: new WeakSet(), results: new Map() }
+      return token
+    },
+    enrolled: response => current?.requests.has(response.request()) === true,
+    record: proof.record,
+    async end(token, scripts) {
+      if (scripts) {
+        const { results, kind } = current
+        const required = { document: root, session, dist: scripts.dist, plugin: scripts.plugin }
+        if (kind === 'login') required.login = login
+        const witnesses = Object.entries(required)
+        const ready = () => witnesses.every(([, url]) => results.get(url) !== undefined)
+        if (!ready()) {
+          await new Promise(resolve => {
+            const timeout = setTimeout(resolve, pageTimeout)
+            current.notify = () => {
+              if (!ready()) return
+              clearTimeout(timeout)
+              resolve()
+            }
+          })
+        }
+        for (const [label, url] of witnesses) {
+          const valid = results.get(url)
+          if (valid !== undefined) proof.record(token, label, valid)
+        }
+      }
+      proof.end(token)
+      current = undefined
+    },
+    settle: () => current?.session,
+    finish: proof.finish,
+  }
+}
 
 async function checkBootModules(page) {
-  const modules = await page.evaluate(() => window.__DSH_BOOT__.entries.map(row => row.id))
+  const { modules, dist, plugin } = await page.evaluate(() => {
+    const { entries, batches } = window.__DSH_BOOT__
+    const bootstrap = new Set(batches.filter(batch => batch.phase === 'bootstrap')
+      .map(batch => new URL(batch.url, document.baseURI).href))
+    const dist = Array.from(document.querySelectorAll('script[type="module"][src]'))
+      .find(script => /^\/assets\/.*\.js$/.test(new URL(script.src).pathname))
+    const plugin = Array.from(document.querySelectorAll('head script[src]')).find(script => bootstrap.has(script.src))
+    return {
+      modules: entries.map(row => row.id),
+      dist: dist?.src,
+      plugin: plugin?.src.startsWith(`${location.origin}/plugins/`) ? plugin.src : undefined,
+    }
+  })
   assert.ok(modules.includes('@duiba/dsh-web-enterprise'))
   for (const name of ['sidebar', 'chat', 'entry-customization', 'input-trigger', 'commands']) {
     assert.ok(modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `missing ${name}`)
@@ -32,12 +162,14 @@ async function checkBootModules(page) {
   for (const name of ['open-in-app', 'plugin-manager', 'action-cards', 'creation-recommendations', 'plugin-recommendations', 'reference']) {
     assert.ok(!modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `unexpected ${name}`)
   }
+  return { dist, plugin }
 }
 
 // Observe the application's unary calls, including void results. Never record the envelopes.
-async function observe(page, method, action) {
+async function observe(page, method, action, enrolled) {
   const [response] = await Promise.all([
-    page.waitForResponse(res => new URL(res.url()).pathname === `/api/${method}` && res.request().method() === 'POST'),
+    page.waitForResponse(res => new URL(res.url()).pathname === `/api/${method}` && res.request().method() === 'POST'
+      && (!enrolled || enrolled(res))),
     action(),
   ])
   return rpcValue(response, method)
@@ -148,16 +280,20 @@ async function loginFields(page, account) {
   await page.locator('#password').fill(account.password)
 }
 
-async function signOut(page, panel, origin) {
+async function signOut(page, panel, origin, direct) {
   await button(panel, '当前账户').click()
+  const stage = direct.begin('logout')
   const [logout] = await Promise.all([
-    page.waitForResponse(`${origin}/api/auth/logout`),
+    page.waitForResponse(response => response.url() === `${origin}/api/auth/logout`
+      && response.request().method() === 'POST' && direct.enrolled(response)),
     button(panel, '退出登录').click(),
   ])
-  assert.ok(logout.ok())
+  const valid = directResponse(logout, 'application/json')
   await page.waitForURL(`${origin}/login`)
   await page.locator('#username').waitFor()
   assert.ok(!(await page.context().cookies(origin)).some(cookie => cookie.name === 'dsh_session'))
+  direct.record(stage, 'logout', valid)
+  await direct.end(stage)
 }
 
 async function clearDraft(input) {
@@ -330,7 +466,9 @@ export async function browser(api, state) {
     const audit = { notices: 0, batches: [], visibleRefusals: 0, signingOut: false, suppressFailureShot: false }
     try {
       await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
-      page.setDefaultTimeout(6000)
+      page.setDefaultTimeout(pageTimeout)
+      const account = role === 'new member' ? member : accounts[role]
+      audit.direct = observeDirect(page, origin, role, account.username, () => { clientFailure ??= 'direct-browser-response' })
       page.on('pageerror', () => { clientFailure ??= 'uncaught client exception' })
       page.on('request', request => {
         if (request.isNavigationRequest() && request.url() === `${origin}/`) audit.batches = []
@@ -395,11 +533,12 @@ export async function browser(api, state) {
       }
       throw error
     } finally {
-      await context.close()
+      await context.close().finally(() => audit.direct?.settle())
     }
     check(`${role}: verify browser operations`)
     try {
       checkBrowserMinimums(browserMinimums[role], seen)
+      audit.direct.finish()
     } catch (error) {
       // Forward only the fixed diagnostic for a validated operation, never a Playwright error.
       if (browserMinimums[role].some(id => error.message === `missing-browser-operation ${id}`)) clientFailure = error.message
@@ -467,7 +606,8 @@ export async function browser(api, state) {
         boots++
         if (admin || ids.includes(state.groupId)) visible.add(state.groupWorkspaceId)
         else visible.delete(state.groupWorkspaceId)
-        const scopes = await observe(page, `${access}workspaceCreationScopes`, action)
+        const stage = audit.direct.begin(boots === 1 ? 'login' : 'reload')
+        const scopes = await observe(page, `${access}workspaceCreationScopes`, action, audit.direct.enrolled)
         assert.deepEqual(scopes.map(scope => scope.scopeId).sort(), ids.sort())
         await page.waitForURL(`${origin}/`)
         check(`${role}: sidebar identity and workspace controls`)
@@ -477,13 +617,14 @@ export async function browser(api, state) {
         await page.getByText('Failed to load plugins', { exact: true }).waitFor({ state: 'hidden' })
         check(`${role}: verify authenticated boot modules`)
         await page.locator('[data-composer-input]:visible').waitFor()
-        await checkBootModules(page)
+        const scripts = await checkBootModules(page)
         if (!ids.length) {
           await add(page).waitFor({ state: 'detached' })
           assert.equal(await add(page).count(), 0)
         } else await add(page).waitFor()
         check(`${role}: verify workspace visibility and restoration targets`)
         await sidebar()
+        await audit.direct.end(stage, scripts)
       }
       check(`${role}: login and enterprise scope lookup`)
       await page.goto(`${origin}/login`)
@@ -642,7 +783,7 @@ export async function browser(api, state) {
       }
       check(`${role}: sign out`)
       checkNavigation()
-      await signOut(page, panel, origin)
+      await signOut(page, panel, origin, audit.direct)
       checkNavigation()
       check(`${role}: close context`)
     })
@@ -654,7 +795,8 @@ export async function browser(api, state) {
     const submit = () => page.locator('#submit').click()
     async function visit(action, acknowledged, previousPosts) {
       check('new member: observe settings at boot')
-      const description = await observe(page, 'settings/describe', action)
+      const stage = audit.direct.begin(acknowledged ? 'reload' : 'login')
+      const description = await observe(page, 'settings/describe', action, audit.direct.enrolled)
       await page.waitForURL(`${origin}/`)
       const notice = noticeNamespace(description, acknowledged)
       assert.equal(audit.notices, previousPosts)
@@ -669,13 +811,14 @@ export async function browser(api, state) {
       await preview.waitFor({ state: 'hidden' })
       await page.locator('#root:not([inert])').waitFor({ state: 'attached' })
       await editableComposer(page).waitFor()
-      await checkBootModules(page)
+      const scripts = await checkBootModules(page)
       assert.equal(await page.locator('[data-message-bubble]').count(), 0)
       check('new member: read-only Models and Enterprise')
       const panel = await openSettings(page)
       await checkModels(panel, audit)
       await selectEnterprise(panel, member, false)
       assert.equal(audit.notices, previousPosts + (acknowledged ? 0 : 1))
+      await audit.direct.end(stage, scripts)
       return panel
     }
 
@@ -684,12 +827,12 @@ export async function browser(api, state) {
     await visit(submit, false, 0)
     const reloaded = await visit(() => page.reload(), true, 1)
     check('new member: sign out after reload')
-    await signOut(page, reloaded, origin)
+    await signOut(page, reloaded, origin, audit.direct)
     assert.equal(audit.notices, 1)
     await loginFields(page, member)
     const fresh = await visit(submit, false, 1)
     check('new member: sign out after fresh notice')
-    await signOut(page, fresh, origin)
+    await signOut(page, fresh, origin, audit.direct)
     assert.equal(audit.notices, 2)
     check('new member: close context')
   }
@@ -706,7 +849,8 @@ export async function browser(api, state) {
   } catch (error) {
     // Playwright call logs can contain fill arguments, form markup or headers.
     const line = error?.stack?.match(/rc1-browser\.mjs:\d+:\d+/)?.[0]
-    const reason = clientFailure ?? (error?.name === 'TimeoutError' ? 'timeout' : 'failed')
+    const direct = error?.message?.match(/^(?:direct-browser-order|direct-browser-response|missing-direct-browser (?:login|reload|logout)(?: (?:login|document|session|dist|plugin|logout))?)$/)?.[0]
+    const reason = clientFailure ?? direct ?? (error?.name === 'TimeoutError' ? 'timeout' : 'failed')
     throw new Error(`Chromium ${stage}: ${reason}${line ? ` (${line})` : ''}`)
   }
 }
