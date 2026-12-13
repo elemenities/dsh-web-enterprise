@@ -16,17 +16,18 @@ const access = 'sessionAccessRemote/'
 const editableComposer = page => page.locator('[data-composer-input]:visible[contenteditable="true"]:not([aria-disabled="true"])')
 const groupSession = state => state.sessions.find(session => session.id === state.groupSessionId)
 const pluginPrefixes = Object.keys(pluginMethods).map(namespace => `/api/${namespace}/`)
-const referenceCandidates = '/api/sessionReferenceResolver/candidates'
+const selectedSession = (page, id) => page.locator(`[data-row-key="session:${id}"][aria-selected="true"]`)
+const referenceChip = page => page.locator('[data-composer-chip="reference"]')
 const plugins = /^(插件|Plugins)$/
 const globalPanels = page => page.getByRole('navigation', { name: /^(全局面板|Global panels)$/ })
 
 async function checkBootModules(page) {
   const modules = await page.evaluate(() => window.__DSH_BOOT__.entries.map(row => row.id))
   assert.ok(modules.includes('@duiba/dsh-web-enterprise'))
-  for (const name of ['sidebar', 'chat', 'entry-customization']) {
+  for (const name of ['sidebar', 'chat', 'entry-customization', 'input-trigger', 'commands']) {
     assert.ok(modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `missing ${name}`)
   }
-  for (const name of ['open-in-app', 'plugin-manager', 'action-cards', 'creation-recommendations', 'plugin-recommendations']) {
+  for (const name of ['open-in-app', 'plugin-manager', 'action-cards', 'creation-recommendations', 'plugin-recommendations', 'reference']) {
     assert.ok(!modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `unexpected ${name}`)
   }
 }
@@ -157,7 +158,106 @@ async function signOut(page, panel, origin) {
   assert.ok(!(await page.context().cookies(origin)).some(cookie => cookie.name === 'dsh_session'))
 }
 
-async function sharedSession(page, panel, state, writable) {
+async function clearDraft(input) {
+  await input.press('Control+a')
+  await input.press('Backspace')
+  await input.filter({ hasText: /^$/ }).waitFor()
+}
+
+async function sessionDrag(page, state, targetId, audit) {
+  assert.ok(targetId !== state.groupSessionId, 'drag needs distinct sessions')
+  const selected = selectedSession(page, targetId)
+  const input = editableComposer(page)
+  await selected.waitFor()
+  await input.waitFor()
+  const workspace = page.locator(`[data-row-key="workspace:${state.groupWorkspaceId}"]`)
+  if (await workspace.getAttribute('aria-expanded') === 'false') await workspace.click()
+  const source = page.locator(`[data-row-key="session:${state.groupSessionId}"][draggable=true]`)
+  await source.hover()
+  const from = await source.boundingBox()
+  const to = await input.boundingBox()
+  assert.ok(from && to, 'missing drag bounds')
+  audit.suppressFailureShot = true
+
+  // Observe React's drag data after it bubbles from the row. Do not accept or synthesize a drop.
+  const observation = await input.evaluateHandle((editor, id) => {
+    const controller = new AbortController()
+    const options = { signal: controller.signal, passive: true }
+    const { promise, resolve } = Promise.withResolvers()
+    let started = false
+    let over = false
+    const finish = ended => {
+      clearTimeout(timeout)
+      controller.abort()
+      resolve(started && over && ended)
+    }
+    const timeout = setTimeout(() => finish(false), 5000)
+    document.addEventListener('dragstart', event => {
+      started = event.isTrusted && event.dataTransfer?.getData('application/x-dsh-session') === id
+    }, options)
+    editor.addEventListener('dragover', event => {
+      if (started && event.isTrusted) over = true
+    }, options)
+    document.addEventListener('dragend', event => finish(event.isTrusted), options)
+    return { promise }
+  }, state.groupSessionId)
+  try {
+    const y = from.y + from.height / 2
+    const x = to.x + to.width / 8
+    const dropY = to.y + to.height / 2
+    await page.mouse.move(from.x + from.width / 2, y)
+    await page.mouse.down()
+    // Leave the sidebar horizontally so no other row becomes a reorder target.
+    await page.mouse.move(x, y, { steps: 8 })
+    await page.mouse.move(x, dropY)
+    await page.mouse.move(x + 2, dropY)
+    await page.mouse.up()
+    assert.ok(await observation.evaluate(result => result.promise), 'incomplete trusted session drag')
+  } finally {
+    await observation.dispose()
+  }
+  assert.ok(await selected.isVisible() && await input.isEditable(), 'drag changed the selected destination')
+  assert.equal(await referenceChip(page).count(), 0)
+  assert.ok(await input.evaluate(editor => !editor.textContent.includes('dsh-session:')), 'drag inserted a session URI')
+  if (await input.evaluate(editor => !!editor.textContent)) await clearDraft(input)
+}
+
+async function checkTriggers(page, state, evidence) {
+  const input = editableComposer(page)
+  const selected = selectedSession(page, state.groupSessionId)
+  const menu = page.locator('[data-trigger-menu]')
+  const command = menu.locator('[role=option][id^="dsh-slash-option-command-"]').first()
+  async function insert(text) {
+    await input.click()
+    assert.ok(await input.evaluate(editor => {
+      const selection = window.getSelection()
+      return document.activeElement === editor && !editor.textContent
+        && selection?.isCollapsed && editor.contains(selection.anchorNode)
+    }), 'expected a focused empty draft with a collapsed caret')
+    await page.keyboard.insertText(text)
+    await input.filter({ hasText: text }).waitFor()
+    assert.ok(await input.isEditable() && await selected.isVisible(), 'trigger changed the editable destination')
+  }
+  async function slash(photograph) {
+    await insert('/')
+    await command.waitFor()
+    if (photograph) await evidence(page, 'commands')
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'hidden' })
+    await clearDraft(input)
+  }
+  await slash(true)
+  for (const literal of ['@', '@"']) {
+    await insert(literal)
+    assert.ok(await input.evaluate((editor, text) => editor.textContent === text, literal), 'expected literal draft')
+    assert.equal(await page.locator('[data-trigger-menu]:visible').count(), 0)
+    assert.equal(await referenceChip(page).count(), 0)
+    await clearDraft(input)
+  }
+  await slash(false)
+}
+
+async function sharedSession(page, panel, state, writable, evidence) {
   await button(panel, '群组会话').click()
   const library = panel.getByRole('region', { name: '群组会话' })
   const row = library.getByRole('button').filter({ has: page.getByText(state.groupTitle, { exact: true }) })
@@ -169,7 +269,7 @@ async function sharedSession(page, panel, state, writable) {
   await row.getByText(state.groupName, { exact: true }).waitFor()
   await row.click()
   await panel.waitFor({ state: 'hidden' })
-  await page.locator(`[data-row-key="session:${state.groupSessionId}"][aria-selected="true"]`).waitFor()
+  await selectedSession(page, state.groupSessionId).waitFor()
   const { text, image: { ref } } = groupSession(state)
   const bubble = page.locator('[data-message-bubble]').filter({ hasText: text }).first()
   await bubble.waitFor()
@@ -194,17 +294,8 @@ async function sharedSession(page, panel, state, writable) {
     const draft = 'Unsent browser acceptance draft'
     await page.keyboard.insertText(draft)
     await input.filter({ hasText: draft }).waitFor()
-    await input.press('Control+a')
-    await input.press('Backspace')
-    // Observe the trigger only, never the reference results.
-    await Promise.all([
-      page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === referenceCandidates),
-      page.keyboard.insertText('@'),
-    ])
-    await page.keyboard.press('Escape')
-    await input.press('Control+a')
-    await input.press('Backspace')
-    await input.filter({ hasText: '@' }).waitFor({ state: 'hidden' })
+    await clearDraft(input)
+    await checkTriggers(page, state, evidence)
   } else {
     const reason = '此会话为只读，只有创建者可以继续发送消息'
     await input.and(page.locator(`[aria-disabled="true"][contenteditable="false"][data-placeholder="${reason}"]`)).waitFor()
@@ -224,6 +315,7 @@ export async function browser(api, state) {
   const evidence = async (page, name) => {
     assert.equal(new URL(page.url()).origin, origin)
     assert.equal(await page.locator('input[type=password]:visible').count(), 0)
+    if (clientFailure) throw new Error(clientFailure)
     await page.screenshot({ path: join(root, `${name}.png`), animations: 'disabled', mask: [page.locator('input[type=password]')] })
   }
 
@@ -231,8 +323,7 @@ export async function browser(api, state) {
     check(`${role}: create isolated context`)
     const context = await client.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' })
     const page = await context.newPage()
-    const audit = { notices: 0, batches: [], visibleRefusals: 0, signingOut: false }
-    let referencesRequested = false
+    const audit = { notices: 0, batches: [], visibleRefusals: 0, signingOut: false, suppressFailureShot: false }
     try {
       await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
       page.setDefaultTimeout(6000)
@@ -242,7 +333,10 @@ export async function browser(api, state) {
         if (request.url() === `${origin}/api/auth/logout` && request.method() === 'POST') audit.signingOut = true
         if (request.url() === `${origin}/api/auth/login` && request.method() === 'POST') audit.signingOut = false
         const { pathname } = new URL(request.url())
-        if (pathname === referenceCandidates) referencesRequested = true
+        if (pathname.startsWith('/api/sessionReferenceResolver/') || pathname.startsWith('/api/fileReferences/')) {
+          audit.suppressFailureShot = true
+          clientFailure ??= 'unexpected reference request'
+        }
         if (pathname === '/api/plugin-manager/detail-file' || pluginPrefixes.some(prefix => pathname.startsWith(prefix))) {
           clientFailure ??= 'unexpected plugin management request'
         }
@@ -288,7 +382,7 @@ export async function browser(api, state) {
       })
       await run(page, audit)
     } catch (error) {
-      if (!referencesRequested && page.url() === `${origin}/` && !await page.locator('input[type=password]:visible').count()) {
+      if (!audit.suppressFailureShot && !clientFailure && page.url() === `${origin}/` && !await page.locator('input[type=password]:visible').count()) {
         await evidence(page, 'failure')
       }
       throw error
@@ -458,6 +552,8 @@ export async function browser(api, state) {
         const adopted = baseline.value.items.find(row => row.workspaceId === created.workspace.workspaceId)
         assert.equal(adopted.sessionIds.length, 1)
         assert.deepEqual(await rpc(owner, `${access}sessionAccess`, { sessionId: adopted.sessionIds[0] }), fields)
+        check('owner: drag a settled session into the selected editable composer')
+        await sessionDrag(page, state, adopted.sessionIds[0], audit)
         await rpc(owner, `${access}beginWorkspaceCreation`, { scopeId: state.groupId })
         await rpc(owner, `${access}cancelWorkspaceCreation`)
       }
@@ -477,7 +573,7 @@ export async function browser(api, state) {
         await evidence(page, 'admin')
       } else if (!noGroups) {
         check(`${role}: refresh shared library, decode journaled image and verify composer`)
-        await sharedSession(page, panel, state, role === 'owner')
+        await sharedSession(page, panel, state, role === 'owner', evidence)
         if (role === 'reader') {
           await evidence(page, 'reader')
           const owner = await login(accounts.owner)
@@ -518,7 +614,7 @@ export async function browser(api, state) {
           await sidebar()
           await boot(() => page.reload(), [state.groupId])
           panel = await enterprise(page, account, admin)
-          await sharedSession(page, panel, state, false)
+          await sharedSession(page, panel, state, false, evidence)
         }
         check(`${role}: return to account settings`)
         panel = await enterprise(page, account, admin)

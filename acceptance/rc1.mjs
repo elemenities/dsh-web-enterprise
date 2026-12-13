@@ -11,9 +11,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import WebSocket from 'ws';
-import { sessions, persisted } from './rc1-sessions.mjs';
+import { defaultReferences, sessions, persisted } from './rc1-sessions.mjs';
 import { triggers } from './rc1-events.mjs';
-import { rejectHostCapabilities, rejectOperations, rejectPluginAccess, rejectSettingsAtAdmission } from './rc1-fetch.mjs';
+import {
+	rejectHostCapabilities, rejectOperations, rejectPluginAccess, rejectReferenceAccess, rejectSettingsAtAdmission,
+} from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
 
 const { ROOT: root, PLUGIN: plugin, CLI: cli, DSH_HOME: home } = process.env;
@@ -185,6 +187,7 @@ async function rejectAtAdmission(api, user, admission) {
 	await rejectHostCapabilities(api, user, sessionId, api.root, admission);
 	await rejectSettingsAtAdmission(api, user, admission);
 	await rejectPluginAccess(api, user, { admission });
+	await rejectReferenceAccess(api, user, sessionId, '', admission);
 }
 
 async function admission(api) {
@@ -261,6 +264,10 @@ test('packed rc.1 web profile', async t => {
 		personal: marker(), group: marker(), reader: { id: randomUUID() }, outsider: { id: randomUUID() }, admin: { id: randomUUID() },
 		triggers: triggers(),
 	};
+	const referenceFixture = mode => ({
+		id: 'm11-reference', name: new URL('./rc1-reference-fixture.mjs', import.meta.url).href,
+		config: { mode, personal: markers.personal, groupId: markers.group.id },
+	});
 	const hex = () => randomBytes(16).toString('hex');
 	const settings = {
 		label: hex(), token: hex(), marker: hex(), present: `M9_PRESENT_${hex()}`, absent: `M9_ABSENT_${hex()}`,
@@ -269,12 +276,16 @@ test('packed rc.1 web profile', async t => {
 	await boot(diag, async api => { state = await sessions(api, markers, settings); }, [
 		{ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
 		{ id: 'ui-plugin-manager', disabled: false, config: { registryProbeEnabled: false } },
+		{ id: 'session-reference', disabled: false, config: { maxReferenceBytes: 65536 } },
 		{ insert: [
 			{ id: 'm3-search', name: new URL('./rc1-search.mjs', import.meta.url).href, config: markers },
 			{ id: 'm9-settings', name: new URL('./rc1-settings-fixture.mjs', import.meta.url).href,
 				config: { label: settings.label, token: settings.token } },
+			referenceFixture('enabled'),
 		] },
 	], { waitForImages: true, settings });
+	await boot(diag, api => defaultReferences(api, state), [{ insert: [referenceFixture('default')] }]);
+	diag('Reference discovery refused; private seed expanded only with the resolver re-enabled');
 	await boot(diag, async api => {
 		await persisted(api, state, settings.present);
 		diag('Restart without fixtures: persisted projections, mixed library and clean settings passed');

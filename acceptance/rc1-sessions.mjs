@@ -7,7 +7,7 @@ import { connect, guard, protocol } from './rc1-streams.mjs';
 import { events } from './rc1-events.mjs';
 import {
   blockedRoutes, checkColdSettings, checkWebSettings, readExports, rejectExports, rejectHostCapabilities,
-  rejectOperations, rejectPluginAccess, writerOperations,
+  rejectOperations, rejectPluginAccess, rejectReferenceAccess, writerOperations,
 } from './rc1-fetch.mjs';
 import { cardSample } from './rc1-plugin-cases.mjs';
 
@@ -510,6 +510,25 @@ async function liveCreates(api, users, state, views, personal, group, reader, ad
   return other;
 }
 
+async function checkReferenceStep(api, owner, state, mode) {
+  const group = state.sessions.find(s => s.id === state.groupSessionId);
+  const personal = state.sessions.find(s => s.scopeId === 'personal' && s.image);
+  const marker = join(api.root, `m11-step-${mode}`);
+  await assert.rejects(stat(marker), { code: 'ENOENT' });
+  const result = await api.rpc(owner, 'session/state', { request: { sessionId: group.id } });
+  assert.ok(result.running === false, 'reference destination is not idle');
+  const file = await stat(marker);
+  assert.ok(file.isFile() && file.size === 0 && (file.mode & 0o777) === 0o600, 'invalid preparation marker');
+  const { records } = await api.rpc(owner, 'session/events', { request: { address: address(group.id) } });
+  assert.ok(hasMessage(records, group) && !records.some(({ event }) =>
+    event.type === 'user/message' && event.data.source.kind === 'session-reference')
+    && !JSON.stringify(records).includes(personal.text), 'preparation changed the destination journal');
+}
+
+async function rejectReferenceQueries(api, user, agentId) {
+  for (const query of ['', 'm11-synthetic']) await rejectReferenceAccess(api, user, agentId, query);
+}
+
 async function membershipChanges(api, users, state, views, group, other, outsider) {
   const { owner, reader } = users;
   const membership = { groupId: state.groupId, username: api.accounts.reader.username };
@@ -523,6 +542,7 @@ async function membershipChanges(api, users, state, views, group, other, outside
   await rejectWrites(api, reader, other.id);
   await renamed(api, users, continuing, group, state.removedTitle);
   await checkVisibility(api, reader, 'reader', state, 'removed');
+  await rejectReferenceQueries(api, reader, group.id);
   await watching(api, users, state, 'removed', async isolated => {
     await checkFollow(isolated.reader, state, 'removed');
     await renamed(api, users, continuing, group, group.title);
@@ -537,6 +557,7 @@ async function membershipChanges(api, users, state, views, group, other, outside
   await marked(api, users.outsider, continuing, outsider);
   await marked(api, owner, continuing, group);
   await checkVisibility(api, reader, 'reader', state, 'restored');
+  await rejectReferenceQueries(api, reader, group.id);
   await watching(api, users, state, 'restored', async restored => {
     await checkFollow(restored.reader, state, 'restored');
     await writerOperations(api, reader, state, other);
@@ -572,6 +593,13 @@ export async function sessions(api, markers, settings) {
   };
   const other = await watching(api, users, state, 'fresh', views =>
     liveCreates(api, users, state, views, personal, group, ownReader, ownAdmin, ownOutsider));
+  await checkReferenceStep(api, owner, state, 'enabled');
+  for (const session of [personal, ownReader, ownOutsider, ownAdmin]) {
+    const foreign = session === personal ? ownReader : personal;
+    for (const agentId of [session.id, group.id, foreign.id, randomUUID()]) {
+      await rejectReferenceQueries(api, users[session.role], agentId);
+    }
+  }
   await checkWebSettings(api, users, settings);
   for (const [method, fields] of mutationProbes()) {
     const owned = { request: { ...fields, sessionId: personal.id } };
@@ -630,7 +658,15 @@ export async function sessions(api, markers, settings) {
     for (const role of roles) await checkFollow(views[role], state, 'live');
     await membershipChanges(api, users, state, views, group, other, ownOutsider);
   });
+  await assert.rejects(stat(join(api.root, 'm11-policy-seen')), { code: 'ENOENT' });
   return state;
+}
+
+export async function defaultReferences(api, state) {
+  const owner = await api.login(api.accounts.owner);
+  await rename(api, owner, state.groupSessionId, state.groupTitle);
+  await checkReferenceStep(api, owner, state, 'default');
+  await rejectReferenceAccess(api, owner, state.groupSessionId);
 }
 
 export async function persisted(api, state, priorRef) {
@@ -638,6 +674,7 @@ export async function persisted(api, state, priorRef) {
   for (const role of roles) await checkVisibility(api, users[role], role, state, 'cold');
   await checkColdSettings(api, users.owner, priorRef);
   await rejectPluginAccess(api, users.owner);
+  await rejectReferenceAccess(api, users.owner, state.groupSessionId);
   await rejectImageSubstitutions(api, users, state);
   // The browser should see one named live row alongside the other cold library row.
   await rename(api, users.owner, state.groupSessionId, state.groupTitle);

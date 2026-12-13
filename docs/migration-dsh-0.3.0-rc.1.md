@@ -3,8 +3,9 @@
 Status: M4 covers the M3 live-stream disclosures. M5 restricts uploads and
 single-session exports to current writers. M6 blocks web access to terminals,
 workspace-file operations and desktop openers. M9 restricts configuration
-writes and M10 blocks web plugin management. These restrictions do not
-establish tenant isolation. Use separate instances, storage and OS permissions
+writes and M10 blocks web plugin management. M11 withdraws reference discovery
+and automatic session snapshots. These restrictions do not establish tenant
+isolation. Use separate instances, storage and OS permissions
 across trust domains. Source citations refer to the pinned Harness tree;
 acceptance uses the published CLI.
 
@@ -207,6 +208,8 @@ index-read projection is unchanged.
   and model discovery available without granting deployment writes.
 - **M10 — Profile plugin management.** Refuse direct web management and
   recommendation actions for every account and withdraw the stock controls.
+- **M11 — Session and file references.** Block both discovery APIs and
+  disable automatic cross-session snapshots independently of the picker.
 
 ## M3 results
 
@@ -280,7 +283,7 @@ cd "$ROOT/runtime/check"
 node --test --test-reporter=spec test/{admission,auth-smoke,smoke,stream-access,fetch-access}.test.mjs
 node --test --test-reporter=spec acceptance/rc1.mjs
 RUN
-printf 'Screenshots: %s/{admin,picker,reader,revoked-reader,settings,plugins}.png\n' "$ROOT"
+printf 'Screenshots: %s/{admin,picker,reader,revoked-reader,settings,plugins,commands}.png\n' "$ROOT"
 read -r -p 'Press Enter to delete the scratch tree. '
 )
 ```
@@ -399,6 +402,28 @@ references, recommendation cards and their General switch are absent.
 card markup without removing it from the session. The `plugin_manager`
 agent tool is separate: full access or a writer's approval can still allow
 profile-wide changes.
+
+## M11 reference contract
+
+After admission, `/api/sessionReferenceResolver/candidates` and
+`/api/fileReferences/list` return HTTP 403 for all accounts, as do other
+methods in those namespaces. Don't retry with a different agent or query.
+The enterprise web profile disables `ui-reference` and `session-reference`
+but keeps `file-reference-local` for model instructions.
+
+Use ordinary text or upload a file instead of using `@` completion,
+dragging a session into the composer or choosing **Add to chat** on a file.
+Sent files and folders no longer have the picker's chip rendering. Remove
+stale reference chips from restored drafts and retype them as plain text.
+Historical session labels can still appear. A literal `dsh-session:` link
+can reach the model as text; the default Host does not expand it into a
+snapshot. Previous messages, recalls, spill files and exports remain intact.
+
+The packed check compares preparation of the same synthetic group message
+with the Host resolver explicitly enabled and with the default profile.
+Only the override should attach private content. Neither run submits a
+prompt. A final restart without overlays checks the browser, including
+`/` commands before and after literal `@` input.
 
 Other unary and direct HTTP routes and host filesystem permissions
 need separate review. Non-root deployments

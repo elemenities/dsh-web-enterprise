@@ -180,8 +180,14 @@ const pluginFamilies = Object.entries({
 	actionCards: ["act"],
 	pluginRecommendations: ["describe"],
 });
-const pluginRpcs = pluginFamilies.flatMap(([ns, methods]) => methods.map(method => `${ns}/${method}`));
-const pluginSiblings = pluginFamilies.map(([ns, [method]]) => `${ns}Other/${method}`);
+const referenceFamilies = Object.entries({
+	sessionReferenceResolver: ["candidates"],
+	fileReferences: ["list"],
+});
+const hostFamilies = [...pluginFamilies, ...referenceFamilies];
+const hostRpcs = hostFamilies.flatMap(([ns, methods]) => methods.map(method => `${ns}/${method}`));
+const referenceRpcs = referenceFamilies.map(([ns, [method]]) => `${ns}/${method}`);
+const hostSiblings = hostFamilies.map(([ns, [method]]) => `${ns}Other/${method}`);
 
 test("host endpoints refuse every web account before Fetch, RPC policy or interceptors", async t => {
 	const f = await fixture(t, [trustedHost]);
@@ -194,8 +200,8 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 		"desktopFiles/canOpen", "desktopFiles/applications", "desktopFiles/open", "desktopFiles/unknown",
 		"session/openWorkspacePath", "settings/openSettingsDocument", "settings/openSettingsDocumentOther",
 		"settings/update", "settings/replace", "credentials/set", "credentials/unset", "models/initializeDefaultModel",
-		...pluginRpcs,
-		...["settings", "credentials", "models", ...pluginFamilies.map(([ns]) => ns)]
+		...hostRpcs,
+		...["settings", "credentials", "models", ...hostFamilies.map(([ns]) => ns)]
 			.flatMap(ns => [`${ns}/`, `${ns}/unknown`, `${ns}/nested/verb`]),
 	];
 	const blocked = (response, verb) => refused(response, 403, verb);
@@ -203,13 +209,16 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 	for (const endpoint of ["settings/update", "credentials/set", "models/initializeDefaultModel", ...reviewed]) {
 		f.register(`/api/${endpoint}`, verbs);
 	}
-	const other = f.connection.createSharedFetchHandler("/other");
-	const alternate = (path, method, { headers, body, peer }) =>
-		other.fetch(new Request(`http://${headers.host}${path}`, { headers, method, body }), peer);
-	const carriers = [["/api", f.direct], ["/api", f.mounted], ["/other", alternate]];
+	const sharedCarriers = ["/api", "/other"].map(channel => {
+		const shared = f.connection.createSharedFetchHandler(channel);
+		const send = (path, method, { headers, body, peer }) =>
+			shared.fetch(new Request(`http://${headers.host}${path}`, { headers, method, body }), peer);
+		return [channel, send];
+	});
+	const carriers = [...sharedCarriers, ["/api", f.mounted]];
+	const wire = (method, args) => JSON.stringify({ ...envelope, method, payload: { args } });
 	for (const id of ["owner", "reader", "admin"]) {
 		const request = { sessionId: id === "admin" ? "admin-home" : "shared" };
-		const wire = (method, args) => JSON.stringify({ ...envelope, method, payload: { args } });
 		const body = wire("session/list", { request });
 		const card = { agentId: request.sessionId, cardId: `card-${id}` };
 		const cardBodies = ["enable", "approve", "create", "restore", "undo", "cancel", "dismiss", "unknown", undefined]
@@ -225,10 +234,22 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 					await blocked(await send(path, "POST", { ...options, body }));
 					await blocked(await send(`${path}?method=session/search&sessionId=foreign`, "POST", { ...options, body }));
 				}
-				for (const endpoint of pluginRpcs) {
+				for (const endpoint of hostRpcs) {
 					const path = `${channel}/${endpoint}`;
 					for (const verb of ["GET", "HEAD", "PUT", "DELETE"]) await blocked(await send(path, verb, options), verb);
 					await blocked(await send(path, "POST", { ...options, body: "{" }));
+					if (referenceRpcs.includes(endpoint)) {
+						const conflict = wire("session/list", { agentId: request.sessionId, query: "" });
+						await blocked(await send(`${path}?method=session/search&agentId=foreign&query=m11-synthetic`, "POST",
+							{ ...options, body: conflict }));
+						for (const query of ["", "m11-synthetic"]) {
+							const args = { agentId: request.sessionId, query };
+							for (const body of [JSON.stringify(args), wire(endpoint, args)]) {
+								await blocked(await send(path, "POST", { ...options, body }));
+							}
+						}
+						continue;
+					}
 					const args = endpoint === "pluginManager/listBundles" ? { options: {} } :
 						endpoint === "pluginRecommendations/describe" ? card : {};
 					for (const body of endpoint === "actionCards/act" ? cardBodies : [JSON.stringify(args), wire(endpoint, args)]) {
@@ -248,21 +269,24 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 			}
 		}
 	}
-	for (const channel of ["/api", "/other"]) {
-		const shared = f.connection.createSharedFetchHandler(channel);
-		for (const endpoint of ["terminal/list", ...pluginRpcs]) {
-			await blocked(await shared.fetch(new Request(`http://${host}${channel}/${endpoint}`)), "GET");
+	for (const [channel, send] of sharedCarriers) {
+		for (const endpoint of ["terminal/list", ...hostRpcs]) {
+			await blocked(await send(`${channel}/${endpoint}`, "GET", { headers: { host } }), "GET");
+		}
+		for (const endpoint of referenceRpcs) {
+			const body = wire(endpoint, { agentId: "shared", query: "" });
+			await blocked(await send(`${channel}/${endpoint}`, "POST", { headers: { host }, body }));
 		}
 		for (const endpoint of [...reviewed, "settings/update", "credentials/set", "models/initializeDefaultModel"]) {
 			const body = JSON.stringify(settingsWire(endpoint, endpoint === mutate ? noticeArgs : {}));
-			await blocked(await shared.fetch(new Request(`http://${host}${channel}/${endpoint}`, {
-				method: "POST", headers: { cookie: "dsh_session=owner" }, body,
-			}), f.peer));
+			await blocked(await send(`${channel}/${endpoint}`, "POST", {
+				headers: { host, cookie: "dsh_session=owner" }, body, peer: f.peer,
+			}));
 		}
 	}
 
 	// A registered but unreviewed Fetch operation would also refuse, but only after resolving the login.
-	for (const [ns, [method]] of [["terminal", ["list"]], ...pluginFamilies]) {
+	for (const [ns, [method]] of [["terminal", ["list"]], ...hostFamilies]) {
 		const path = `/api/${ns}/${method}`;
 		f.register(path, verbs);
 		for (const send of [f.direct, f.mounted]) {
@@ -272,7 +296,7 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 	noDispatch(f.calls);
 	assert.deepEqual(f.calls.resolve, []);
 
-	for (const endpoint of ["terminalOther/list", ...pluginSiblings]) {
+	for (const endpoint of ["terminalOther/list", ...hostSiblings]) {
 		const path = `/api/${endpoint}`;
 		assert.equal((await f.direct(path, "POST")).status, 404);
 		assert.deepEqual(f.calls.lookups.splice(0), [path]);
@@ -309,7 +333,8 @@ test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not
 	for (const endpoint of picker) await allowed(endpoint, host);
 	await allowed("terminalOther/list", trustedHost);
 	await allowed("settingsOther/openSettingsDocument", trustedHost);
-	for (const endpoint of pluginSiblings) await allowed(endpoint, trustedHost, "actionCards/act");
+	for (const endpoint of hostSiblings) await allowed(endpoint, trustedHost, "actionCards/act");
+	for (const method of referenceRpcs) await allowed("session/observeSession", trustedHost, method);
 	await allowed("session/observeSession", trustedHost, "pluginManager/installBundle");
 	noDispatch(f.calls);
 });

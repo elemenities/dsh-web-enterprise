@@ -48,7 +48,7 @@ async function refused(response, method, admission) {
     const messages = { 401: 'unauthorized', 403: 'forbidden', 503: 'authentication unavailable' };
     assert.ok(await response.text() === messages[admission.status], 'unexpected admission body');
   } else {
-    checkDenial(await response.json(), 'forbidden');
+    checkDenial(await response.json().catch(() => assert.fail('invalid refusal JSON')), 'forbidden');
   }
 }
 
@@ -244,6 +244,24 @@ export async function rejectPluginAccess(api, user, { admission, full = false } 
     const response = await api.request('/api/pluginManager/listBundles?method=session/list', user, {
       type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { options: {} } },
     }, headers);
+    await refused(response, 'POST', admission);
+  }
+}
+
+export async function rejectReferenceAccess(api, user, agentId, query = '', admission) {
+  const headers = admission?.origin ? { origin: admission.origin } : {};
+  for (const method of ['sessionReferenceResolver/candidates', 'fileReferences/list']) {
+    // Unlike api.call, do not decode a successful lookup, even to check its envelope.
+    const response = await api.request(`/api/${method}`, user, {
+      type: 'client-request', rpcId: randomUUID(), method, payload: { args: { agentId, query } },
+    }, headers);
+    if (response.ok) {
+      await response.body?.cancel();
+      assert.fail('unexpected reference success');
+    }
+    if (!admission) {
+      assert.ok(response.headers.get('content-type')?.split(';')[0] === 'application/json', 'unexpected reference refusal type');
+    }
     await refused(response, 'POST', admission);
   }
 }

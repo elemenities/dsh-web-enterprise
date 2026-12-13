@@ -39,6 +39,12 @@
 
 请联系主机运维人员管理插件。智能体的 `plugin_manager` 工具不受上述接口限制：在 `danger-full-access` 模式下或经会话写入者逐次批准后，它仍可更改整个配置，影响所有会话。
 
+## 会话与文件引用
+
+网页端不再为任何账号提供 `@` 会话、子智能体、文件或文件夹补全，也不能再把会话拖入输入框或从文件菜单选择「添加到聊天」。旧草稿中的引用标签可能导致发送失败，请删除标签并重新输入普通文本。`/` 命令、文件上传和有权查看的会话记录仍可使用。
+
+`dsh-session:` 链接仍可作为文本保存或发送给模型，但默认不会再自动附上其他会话的内容。已有的消息、快照、落盘文件和导出包不会被清除。
+
 ## 网页端的主机访问限制
 
 所有网页账号（包括通过回环地址访问的管理员和会话创建者）都不能使用终端、浏览工作区文件，或在主机的桌面应用中打开文件、目录和设置文档。部分入口仍可见，但操作会被拒绝。
@@ -73,7 +79,7 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 
 ## 工作原理
 
-- `cordis.patch.yml` 禁用原生 `connection`、`authentication-token`、`remote-connection`、`ui-open-in-app` 以及插件管理和推荐卡片的网页界面，启用企业连接、本地账号、远程服务、企业 UI 和会话访问控制。
+- `cordis.patch.yml` 禁用原生 `connection`、`authentication-token`、`remote-connection`、`ui-open-in-app`、`session-reference`、`ui-reference` 以及插件管理和推荐卡片的网页界面，启用企业连接、本地账号、远程服务、企业 UI 和会话访问控制。
 - Host 半边通过 `./host/*` 子路径导出挂载；三个浏览器半边（carrier / remotes / UI）合并为单一客户端包 `lib/client.js`，在页面模块表中注册后按 carrier → remotes → UI 顺序挂载
 - dsh 运行环境提供 `@deepseek-ai/*` 对等依赖；插件另行声明 `ws` 和 `zod` 为直接依赖。
 - `lib/` 预构建产物直接入库，安装时无构建步骤，也不触发 pnpm 的构建脚本白名单
@@ -103,6 +109,10 @@ Click **Continue** on the Preview Notice. The choice survives refreshes and is s
 **Plugin management:** No web account, including an admin, can inspect or change the profile through the plugin management API. The Plugins panel, plugin `@` references and recommendation cards are unavailable. Chat hides old cards without deleting their text from history. **More → Create your plugin** still starts a draft.
 
 Ask the host operator to manage plugins. The separate `plugin_manager` agent tool can still change the profile for all sessions under `danger-full-access` or with a session writer's approval for each call.
+
+**Session and file references:** No web account can use `@` completion for sessions, subagents, files or folders, drag a session into the composer or use **Add to chat** from the file menu. If an old draft won't send, remove its reference chips and retype them as plain text. `/` commands, uploads and authorized history reads remain available.
+
+A literal `dsh-session:` link can still be saved or sent to a model. The default web profile no longer attaches another session's contents automatically. Existing messages, snapshots, spill files and exports are not redacted.
 
 **Web access to the host:** The web profile blocks terminals, workspace file browsing and opening files, folders or settings documents in desktop apps, even for admins and session creators on loopback. Some controls may remain visible but refuse the action. The group workspace picker can still list and create directories or use the native folder chooser when the `Host` header names a loopback address. This checks the header, not the client's network address, and is not a filesystem sandbox.
 

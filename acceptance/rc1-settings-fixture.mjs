@@ -15,17 +15,20 @@ export const Config = z.object({
   token: z.string().role('secret').volatile(),
 });
 export const inject = ['auth', 'webServer', 'connection', 'typert', 'typertGateway',
-  'settingsController', 'credentialsController', 'modelController', ...Object.keys(pluginMethods)];
+  'settingsController', 'credentialsController', 'modelController', 'sessionReferenceResolver', 'fileReferences',
+  ...Object.keys(pluginMethods)];
 
 function checkRegistrations(ctx) {
   const interceptor = ctx.connection._interceptors.get('/api');
   const { local } = ctx.typert;
   assert.equal(typeof ctx.typertGateway.invoke, 'function');
   assert.equal(interceptor.matches('settings/m9Unknown'), false);
-  for (const [service, namespace, methods] of [
+  for (const [service, namespace, methods, implementation] of [
     ['settingsController', 'settings', ['describe', 'update', 'replace', 'mutate', 'openSettingsDocument']],
     ['credentialsController', 'credentials', ['describe', 'set', 'unset']],
     ['modelController', 'models', ['catalog', 'initializeDefaultModel']],
+    ['sessionReferenceResolver', 'sessionReferenceResolver', ['candidates'], 'remoteExportCandidates'],
+    ['fileReferences', 'fileReferences', ['list'], 'remoteList'],
     ...Object.entries(pluginMethods).map(([namespace, methods]) => [namespace, namespace, methods]),
   ]) {
     assert.equal(interceptor.matches(`${namespace}/m10Unknown`), false);
@@ -39,10 +42,17 @@ function checkRegistrations(ctx) {
       if (descriptor !== undefined) {
         assert.ok(descriptor.service === service && descriptor.namespace === namespace && descriptor.method === method);
         assert.equal(typeof original[descriptor.implementation ?? method], 'function');
+        if (implementation) {
+          assert.ok(descriptor.mode === undefined && descriptor.implementation === implementation);
+          assert.ok(isDeepStrictEqual(descriptor.parameters.map(p => [p.wire, p.source, p.lookup]), [
+            ['agentId', 'lookup', 'agent'], ['query', 'json', undefined],
+          ]));
+        }
       } else {
         assert.ok(!local.hasSeen(endpoint));
         const marker = remoteMethods(original).find(row => (row.exportName ?? row.method) === method);
         assert.ok(marker && typeof original[marker.method] === 'function');
+        if (implementation) assert.ok(marker.method === implementation);
       }
       assert.equal(interceptor.matches(endpoint), true);
     }
@@ -65,6 +75,10 @@ export function apply(ctx) {
     seen.add(name);
   }
   function observer(endpoint, args) {
+    if (endpoint.startsWith('sessionReferenceResolver/') || endpoint.startsWith('fileReferences/')) {
+      record('m11-policy-seen');
+      return { code: 'fixture-refused', message: 'Unexpected reference access.' };
+    }
     if (pluginPrefixes.some(prefix => endpoint.startsWith(prefix))) {
       record('m10-policy-seen');
       return { code: 'fixture-refused', message: 'Unexpected plugin access.' };

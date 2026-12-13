@@ -120,6 +120,21 @@ This restriction does not cover trusted Host code or the `plugin_manager`
 agent tool. With `danger-full-access` or a writer's per-call approval, that
 tool can make persistent changes affecting every session in the profile.
 
+### Session and file references
+
+Both web carriers refuse `sessionReferenceResolver/` and `fileReferences/`
+before lookup, even for an administrator or a writer using their own agent.
+Admitted requests receive a private, non-cacheable 403. Neither namespace
+is available over the stream mux.
+
+Permission to read a private session and write to a group does not mean
+the group may read that private session. The enterprise profile disables
+the Host's `session-reference` plugin as well as the browser picker.
+Re-enabling the Host plugin restores automatic snapshots from literal
+session links even when both discovery APIs are blocked. The local file
+provider still supplies model instructions. These restrictions do not
+sandbox tools or redact literal text, existing recalls, spill files or exports.
+
 ### Index-read projection
 
 Responses for `session/list`, `session/search`, and `dynamicCordisRunner/inventory`

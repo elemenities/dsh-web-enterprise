@@ -175,6 +175,9 @@ export async function protocol(api, user, inspect, sessionId) {
     ]) {
       await mux.open(endpoint).denied();
     }
+    for (const endpoint of ['sessionReferenceResolver/candidates', 'fileReferences/list']) {
+      await mux.open(endpoint, { agentId: sessionId, query: '' }).denied();
+    }
     live.cancel();
     await api.rpc(user, 'sessionStatus/mark', { sessionId, action: { type: 'unread' } });
     const change = await sibling.next();

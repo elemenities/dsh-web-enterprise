@@ -18,6 +18,11 @@
   disabled: true
 - id: ui-open-in-app
   disabled: true
+# The Host expands literal session links independently of the combined @ picker.
+- id: session-reference
+  disabled: true
+- id: ui-reference
+  disabled: true
 # Leave Host management services in place, but withdraw the web controls.
 - id: ui-plugin-manager
   disabled: true
