@@ -393,14 +393,97 @@ async function accessFixture() {
 	return { ctx, policy: captured.at(-1), access: ctx.get("sessionAccess"), mod };
 }
 
-test("rpc authorization: rc.1 named request arguments are resolved", async (t) => {
+const mutationEndpoints = [
+	"session/rename", "session/fork", "session/selectModel",
+	"session/prompt", "session/updateQueue", "session/cancel",
+];
+const ownerRefusal = { code: "not-session-owner", message: "Only the Session creator may modify this Session." };
+
+async function mutationFixture() {
+	const { access, policy } = await accessFixture();
+	const owner = { userId: "owner", roles: ["member"] };
+	const members = new Set(["owner", "reader"]);
+	const groups = [{ groupId: "group", ownerId: "owner" }];
+	access.setDirectoryResolver({ groupsOf: id => members.has(id) ? groups : [], allGroups: () => groups });
+	access.sessions.set("mine", { visibility: "personal-private", ownerId: "owner" });
+	access.sessions.set("foreign", { visibility: "personal-private", ownerId: "reader" });
+	access.sessions.set("admin-home", { visibility: "personal-private", ownerId: "admin" });
+	access.sessions.set("shared", { visibility: "group-shared", ownerId: "owner", groupId: "group" });
+	return { access, policy, owner, members };
+}
+
+test("rc.1 session mutations require the current sole writer of the source", async t => {
 	if (!await runtimeAvailable(t)) return;
-	const { policy } = await accessFixture();
-	const decision = await policy("session/rename", { request: { sessionId: "s1", title: "x" } }, { userId: "attacker" });
-	assert.strictEqual(decision?.code, "not-session-owner");
-	// Flat legacy shape still resolves (older carriers).
-	const flat = await policy("session/rename", { sessionId: "s1", title: "x" }, { userId: "attacker" });
-	assert.strictEqual(flat?.code, "not-session-owner");
+	const { policy, owner, members } = await mutationFixture();
+	const admin = { userId: "admin", roles: ["admin"] };
+	const reader = { userId: "reader", roles: ["member"] };
+	const outsider = { userId: "outsider", roles: ["member"] };
+	const unauthenticated = { code: "unauthenticated", message: "Sign in first." };
+	const check = async (sessionId, principal, expected) => {
+		for (const endpoint of mutationEndpoints) {
+			const decision = await policy(endpoint, { request: { sessionId } }, principal);
+			assert.deepStrictEqual(decision, expected, `${endpoint}: ${principal?.userId} on ${sessionId}`);
+		}
+	};
+	await check("mine", undefined, unauthenticated);
+	await check("unknown", owner, ownerRefusal);
+	await check("mine", owner, undefined);
+	await check("admin-home", admin, undefined);
+	await check("mine", admin, ownerRefusal);
+	await check("shared", owner, undefined);
+	for (const principal of [reader, outsider, admin, { ...owner, roles: ["admin"] }]) {
+		await check("shared", principal, ownerRefusal);
+	}
+	members.delete("owner");
+	await check("shared", owner, ownerRefusal);
+	await check("mine", owner, undefined);
+});
+
+test("rc.1 session mutations authorize only the own request.sessionId without aliases or normalization", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { policy, owner } = await mutationFixture();
+	const request = { sessionId: "mine" };
+	const invalid = [
+		undefined, null, {}, [], Object.assign([], { request }), Object.create({ request }),
+		{ request: null }, { request: [] }, { request: Object.assign([], request) },
+		{ request: Object.create(request) }, { request: {} },
+		...[null, "", " \t", 1, true, ["mine"], {}, " mine "].map(sessionId => ({ request: { sessionId } })),
+		{ sessionId: "mine" }, { agentId: "mine" }, { request: { agentId: "mine" } },
+		{ args: { request } }, { payload: { request } }, { result: { value: { request } } },
+		{ result: { value: request } }, { sessionId: "mine", request: { sessionId: "foreign" } },
+	];
+	for (const endpoint of mutationEndpoints) {
+		assert.strictEqual(await policy(endpoint, { request }, owner), undefined, endpoint);
+		assert.strictEqual(await policy(endpoint, { sessionId: "foreign", request: { ...request, agentId: "foreign" } }, owner), undefined, endpoint);
+		for (const args of invalid) {
+			assert.deepStrictEqual(await policy(endpoint, args, owner), ownerRefusal, endpoint);
+		}
+	}
+});
+
+test("fork ledger inherits source scope, preserves existing children and rechecks membership", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { access, owner, members } = await mutationFixture();
+	access.sessions.put = async (id, row) => { access.sessions.set(id, row); };
+
+	await access.recordFork(owner, "mine", "private-child");
+	const personal = access.sessions.get("private-child");
+	assert.strictEqual(personal.ownerId, "owner");
+	assert.strictEqual(personal.visibility, "personal-private");
+	assert.strictEqual(Object.hasOwn(personal, "groupId"), false);
+
+	await access.recordFork(owner, "shared", "group-child");
+	const shared = access.sessions.get("group-child");
+	assert.strictEqual(shared.ownerId, "owner");
+	assert.strictEqual(shared.visibility, "group-shared");
+	assert.strictEqual(shared.groupId, "group");
+
+	await access.recordFork(owner, "shared", "foreign");
+	assert.deepStrictEqual(access.sessions.get("foreign"), { visibility: "personal-private", ownerId: "reader" });
+
+	members.delete("owner");
+	await assert.rejects(access.recordFork(owner, "shared", "revoked-child"), /\[not-session-owner\]/);
+	assert.strictEqual(access.sessions.has("revoked-child"), false);
 });
 
 test("rc.1 reads use the dispatched target, including direct-child history", async t => {

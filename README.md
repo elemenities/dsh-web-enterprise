@@ -11,6 +11,10 @@
 - 群组成员可创建自己的会话，只有会话创建者可写。管理员可只读查看群组会话。
 - 在「设置 → 企业管理」中查看当前账户、群组会话或进入管理后台。
 
+## 会话写入权限
+
+重命名、分叉、切换模型、发送提示、修改队列和取消运行都要求在执行前仍有写权限。被移出群组后，即使是原创建者也不能再修改该群组的会话。调用这些接口时，请把目标会话 ID 放在 `request.sessionId` 中；只传外层 `sessionId` 会收到 403。
+
 ## 上传与导出
 
 仅会话创建者可上传文件（原始或编码方式）、复制 Markdown 或导出单个会话；群组会话还要求当前仍是成员，管理员对群组会话只有审阅权限。移出群组后不能再导出自己在该群组创建的会话。
@@ -67,6 +71,8 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 ## English Summary
 
 **Not a tenant isolation boundary.** M4 filters supported live streams and restricts each pending approval or question to its writer. The M3 disclosure cases are regression tests on `0.3.0-rc.1`. Use separate instances, storage and OS permissions across trust domains. See [SECURITY.md](SECURITY.md).
+
+Renaming, forking, changing the model, sending a prompt, editing the queue and cancelling a run require write access at dispatch. Losing group membership removes that access even for the session creator. API clients must send `request.sessionId`; a flat `sessionId` alone returns 403.
 
 Only the current session writer can upload raw or encoded files, copy Markdown or export a ZIP. Group creators must still be members; auditing admins cannot export shared sessions. While signed in, use `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false` for one log and its referenced attachments. The stock menu and `/export` request a tree; their preflight returns 403 without a download. There is no replacement browser action.
 

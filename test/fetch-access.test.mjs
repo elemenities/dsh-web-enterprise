@@ -449,6 +449,246 @@ test("the body limit and GET/HEAD body rejection run before dispatch; unrelated 
 	assert.equal(f.calls.gateway[0].peer, f.peer);
 });
 
+const mutations = {
+	rename: [{ title: "New title" }, { title: "New title", seq: 7 }],
+	fork: [{ atSeq: 5, origin: "side", allowMigration: false }, { sessionId: "child" }],
+	selectModel: [{ provider: "fixture", model: "local" }, { selected: { provider: "fixture", model: "local" } }],
+	prompt: [{ requestId: "input", mode: "queue", content: [{ type: "text", text: "hello" }] }, { accepted: true }],
+	updateQueue: [{ itemId: "item", action: { kind: "remove" } }, { accepted: true }],
+	cancel: [{}, { accepted: true }],
+};
+const ownerDenial = { code: "not-session-owner", message: "Only the Session creator may modify this Session." };
+
+async function mutationFixture(t) {
+	const f = await fixture(t);
+	const forks = [];
+	f.providers.sessionAccess.recordFork = (principal, source, child) => forks.push([principal.userId, source, child]);
+	f.providers.typertGateway.invoke = invocation => {
+		f.calls.gateway.push(invocation);
+		return mutations[invocation.method][1];
+	};
+	function post(verb, args, { user = "owner", direct = false, ...options } = {}) {
+		const method = `session/${verb}`;
+		const payload = direct ? args : { type: "client-request", rpcId: "m7", method, payload: { args } };
+		return f.mounted(`/api/${method}`, "POST", {
+			body: JSON.stringify(payload), peer: f.admit(user),
+			headers: { cookie: `dsh_session=${user}`, "content-type": "application/json" }, ...options,
+		});
+	}
+	return { ...f, post, forks };
+}
+
+async function deniedMutation(f, response, denial = ownerDenial) {
+	assert.equal(response.status, 403);
+	assert.deepEqual(await response.json(), denial);
+	assert.deepEqual(f.calls.gateway, []);
+	assert.deepEqual(f.forks, []);
+}
+
+for (const [verb, [fields, value]] of Object.entries(mutations)) {
+	test(`session/${verb}: dispatch the named request and bind its source to the original Peer`, async t => {
+		const f = await mutationFixture(t);
+		for (const [user, sessionId] of [["owner", "shared"], ["admin", "admin-home"]]) {
+			for (const direct of [false, true]) {
+				const request = { ...fields, sessionId };
+				const args = direct ? { request } : { request, sessionId: "foreign", agentId: "foreign" };
+				const response = await f.post(verb, args, { user, direct });
+				assert.equal(response.status, 200);
+				const body = await response.json();
+				assert.equal(body.type, "server-response");
+				if (direct) assert.ok(typeof body.rpcId === "string" && body.rpcId.length > 0);
+				else assert.equal(body.rpcId, "m7");
+				assert.deepEqual(body.result, { ok: true, value });
+				const decision = f.calls.policy.shift();
+				assert.equal(decision.endpoint, `session/${verb}`);
+				assert.deepEqual(decision.args, args);
+				const call = f.calls.gateway.shift();
+				assert.equal(call.namespace, "session");
+				assert.equal(call.method, verb);
+				assert.equal(call.args, decision.args);
+				assert.equal(call.peer, f.admit(user));
+				assert.deepEqual(f.forks.splice(0), verb === "fork" ? [[user, sessionId, "child"]] : []);
+				noDispatch(f.calls);
+			}
+		}
+	});
+
+	test(`session/${verb}: reject malformed, aliased and unauthorized sources before invocation`, async t => {
+		const f = await mutationFixture(t);
+		const request = { ...fields, sessionId: "shared" };
+		for (const invalid of [
+			{}, [], { request: null }, { request: [] }, { request: fields },
+			...[null, "", " \t", 1, true, ["shared"], {}].map(sessionId => ({ request: { ...fields, sessionId } })),
+			{ sessionId: "shared" }, { agentId: "shared" }, { request: { ...fields, agentId: "shared" } },
+			{ args: { request } }, { payload: { args: { request } } }, { result: { value: request } },
+		]) await deniedMutation(f, await f.post(verb, invalid));
+		for (const body of ["", "{"]) await deniedMutation(f, await f.post(verb, {}, { body }));
+		assert.deepEqual(f.calls.policy, []);
+		for (const sessionId of [" shared ", "unknown", "admin-home"]) {
+			await deniedMutation(f, await f.post(verb, { sessionId: "shared", request: { ...fields, sessionId } }));
+		}
+		for (const user of ["reader", "admin"]) await deniedMutation(f, await f.post(verb, { request }, { user }));
+		const denial = { code: "other-policy", message: "Not permitted." };
+		f.auth.registerPolicy(() => denial);
+		await deniedMutation(f, await f.post(verb, { request }), denial);
+	});
+
+	for (const revoke of [false, true]) {
+		test(`session/${verb}: ${revoke ? "revoked" : "retained"} writer after a later policy waits`, async t => {
+			const f = await mutationFixture(t);
+			const response = await duringPolicy(f, verb, () => {
+				if (revoke) f.grants.delete("shared");
+			});
+			if (revoke) return deniedMutation(f, response);
+			assert.equal(response.status, 200);
+			assert.deepEqual((await response.json()).result, { ok: true, value });
+			assert.equal(f.calls.gateway.length, 1);
+			assert.deepEqual(f.forks, verb === "fork" ? [["owner", "shared", "child"]] : []);
+		});
+	}
+}
+
+async function duringPolicy(f, verb, change) {
+	const barrier = gate(), decisions = [];
+	f.auth.registerPolicy((endpoint, args, principal) => {
+		const id = args.request.sessionId;
+		const granted = f.providers.sessionAccess.canWrite(principal, id);
+		decisions.push([endpoint, id, granted]);
+		if (!granted) return ownerDenial;
+	});
+	f.auth.registerPolicy(barrier.pause);
+	const pending = f.post(verb, { request: { ...mutations[verb][0], sessionId: "shared" } });
+	try {
+		assert.equal(await Promise.race([barrier.started, pending]), undefined, "must reach the later policy");
+		assert.deepEqual(decisions, [[`session/${verb}`, "shared", true]]);
+		assert.deepEqual(f.calls.gateway, []);
+		await change(f.calls.policy[0].args);
+	} finally {
+		barrier.release();
+	}
+	return pending;
+}
+
+for (const [cause, status, change] of [
+	["expired login", 401, f => f.accounts.delete("owner")],
+	["replaced Peer", 401, f => { f.connection.disposePeerFor("owner"); assert.notEqual(f.admit("owner"), f.peer); }],
+	["missing directory", 503, f => f.release.authDirectory()],
+	["replaced directory", 503, async f => {
+		await f.release.authDirectory();
+		f.ctx.provide("authDirectory", { ...f.providers.authDirectory });
+	}],
+	["changed ID", 403, (_, args) => { args.request.sessionId = "second"; }],
+	["changed request", 403, (_, args) => { args.request = { sessionId: "second" }; }],
+	["missing ID", 403, (_, args) => { delete args.request.sessionId; }],
+	["foreign ID", 403, (_, args) => { args.request.sessionId = "admin-home"; }],
+]) {
+	test(`session/fork: reject ${cause} during policy evaluation`, async t => {
+		const f = await mutationFixture(t);
+		f.grants.set("second", "owner");
+		const response = await duringPolicy(f, "fork", args => change(f, args));
+		if (status === 403) return deniedMutation(f, response);
+		assert.equal(response.status, status);
+		if (status === 503) assert.equal((await response.json()).code, "unavailable");
+		assert.deepEqual(f.calls.gateway, []);
+		assert.deepEqual(f.forks, []);
+	});
+}
+
+test("session/fork: re-read roles even when the original Peer remains current", async t => {
+	const f = await mutationFixture(t);
+	const canWrite = f.providers.sessionAccess.canWrite;
+	const roles = [];
+	f.providers.sessionAccess.canWrite = (principal, id) => {
+		roles.push(principal.roles);
+		return canWrite(principal, id) && !principal.roles.includes("admin");
+	};
+	const response = await duringPolicy(f, "fork", () => {
+		f.accounts.set("owner", { userId: "owner", roles: ["admin"] });
+	});
+	assert.ok(f.connection.isCurrentPeer("owner", f.peer));
+	assert.deepEqual(roles.at(-1), ["admin"]);
+	await deniedMutation(f, response);
+});
+
+test("session/fork: a provider swap during login stops before policy", async t => {
+	const f = await mutationFixture(t), barrier = gate();
+	const resolve = f.providers.auth.resolveToken;
+	f.providers.auth.resolveToken = async token => { await barrier.pause(); return resolve(token); };
+	const pending = f.post("fork", { request: { sessionId: "shared" } });
+	try {
+		await barrier.started;
+		await f.release.sessionAccess();
+		f.ctx.provide("sessionAccess", { ...f.providers.sessionAccess });
+	} finally {
+		barrier.release();
+	}
+	await refused(await pending, 503);
+	noDispatch(f.calls);
+	assert.deepEqual(f.forks, []);
+});
+
+test("session/fork: credentials must match the admitted Peer; authorization failures stay opaque", async t => {
+	const f = await mutationFixture(t);
+	const post = options => f.post("fork", { request: { sessionId: "shared" } }, options);
+	// The mounted fixture supplies an owner cookie unless explicitly overridden.
+	assert.equal((await post({ headers: { cookie: undefined } })).status, 401);
+	assert.equal((await post({ headers: { cookie: "dsh_session=unknown" } })).status, 401);
+	assert.equal((await post({ peer: f.admit("reader") })).status, 401);
+	noDispatch(f.calls);
+	const fail = () => { throw new Error("secret authorization failure"); };
+	const dispose = f.auth.registerPolicy(fail);
+	await refused(await post(), 503);
+	dispose();
+	f.providers.auth.streamPrincipalReader = () => fail;
+	await refused(await post(), 503);
+	f.providers.auth.streamPrincipalReader = fail;
+	await refused(await post(), 503);
+	f.providers.auth.resolveToken = fail;
+	await refused(await post(), 503);
+	assert.deepEqual(f.calls.gateway, []);
+	assert.deepEqual(f.forks, []);
+});
+
+test("session/fork: the URL and source survive conflicting outer claims and asynchronous gateway consumption", async t => {
+	const f = await mutationFixture(t), barrier = gate();
+	f.grants.set("second", "owner");
+	const invoke = f.providers.typertGateway.invoke;
+	f.providers.typertGateway.invoke = async invocation => {
+		await barrier.pause();
+		return invoke(invocation);
+	};
+	const body = JSON.stringify({ method: "session/list", rpcId: "fork-1", sessionId: "second",
+		payload: { args: { request: { sessionId: "shared" } } } });
+	const pending = f.post("fork", {}, { body });
+	try {
+		await barrier.started;
+		const { args } = f.calls.policy[0];
+		Reflect.set(args, "request", { sessionId: "second" });
+		Reflect.set(args.request, "sessionId", "second");
+	} finally {
+		barrier.release();
+	}
+	const response = await pending;
+	assert.deepEqual(await response.json(), { type: "server-response", rpcId: "fork-1", result: { ok: true, value: { sessionId: "child" } } });
+	assert.equal(f.calls.gateway[0].method, "fork");
+	assert.equal(f.calls.gateway[0].args.request.sessionId, "shared");
+	assert.deepEqual(f.forks, [["owner", "shared", "child"]]);
+});
+
+test("session/fork: native failures keep the gateway envelope and do not record a child", async t => {
+	const f = await mutationFixture(t);
+	f.providers.typertGateway.invoke = invocation => {
+		f.calls.gateway.push(invocation);
+		throw Object.assign(new Error("No completed turn."), { code: "session/fork-unavailable" });
+	};
+	const response = await f.post("fork", { request: { sessionId: "shared" } });
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), { type: "server-response", rpcId: "m7",
+		result: { ok: false, error: { code: "session/fork-unavailable", message: "No completed turn.", details: {} } } });
+	assert.equal(f.calls.gateway.length, 1);
+	assert.deepEqual(f.forks, []);
+});
+
 test("encoded uploads reject malformed envelopes and competing authorities before policy or storage", async t => {
 	const f = await fixture(t);
 	for (const method of ["GET", "HEAD", "PUT"]) await refused(await f.upload(envelope, { method, body: undefined }), 403, method);

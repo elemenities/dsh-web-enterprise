@@ -25,6 +25,9 @@ async function denied(api, user, method, args, code) {
   assert.equal(status, 403, `${method}: expected refusal before gateway dispatch`);
   assert.ok(typeof body.code === 'string' && body.code.length > 0 && !('result' in body), method);
   if (code) assert.equal(body.code, code, method);
+  if (code === 'not-session-owner') {
+    assert.equal(body.message, 'Only the Session creator may modify this Session.', method);
+  }
 }
 
 async function gatewayError(api, user, method, request, code) {
@@ -126,9 +129,26 @@ async function namedCreation(api, users, personalIds, group, groupWorkspaceId) {
   return { id, role, scopeId: 'personal', title: title('Claim') };
 }
 
+// Keep these probes inert even if a request slips past the enterprise policy.
+// Whitespace fails native prompt validation; an empty list can retry a turn.
+function mutationProbes() {
+  const content = [{ type: 'text', text: ' ' }];
+  return [
+    ['session/rename', { title: '' }],
+    ['session/fork', { atSeq: -1 }],
+    ['session/selectModel', { provider: 'm7-unregistered-' + randomUUID(), model: 'unavailable' }],
+    ['session/prompt', { requestId: randomUUID(), mode: 'queue', content }],
+    ['session/updateQueue', { itemId: randomUUID(), action: { kind: 'edit', content } }],
+    ['session/cancel', {}],
+  ];
+}
+
 async function rejectWrites(api, user, sessionId) {
   await denied(api, user, 'session/rename', { request: { sessionId, title: 'Rejected rename' } }, 'not-session-owner');
   await denied(api, user, 'session/fork', { request: { sessionId } }, 'not-session-owner');
+  for (const [method, fields] of mutationProbes()) {
+    await denied(api, user, method, { request: { ...fields, sessionId } }, 'not-session-owner');
+  }
   await rejectOperations(api, user, sessionId);
 }
 
@@ -484,6 +504,21 @@ export async function sessions(api, markers) {
   };
   const other = await watching(api, users, state, 'fresh', views =>
     liveCreates(api, users, state, views, personal, group, ownReader, ownAdmin, ownOutsider));
+  for (const [method, fields] of mutationProbes()) {
+    const owned = { request: { ...fields, sessionId: personal.id } };
+    for (const args of [
+      {}, { request: null }, { request: [] }, { request: fields },
+      { request: { ...fields, sessionId: ' ' } },
+      { request: { ...fields, sessionId: [personal.id] } },
+      { request: { ...fields, sessionId: 42 } },
+      { sessionId: personal.id }, { agentId: personal.id },
+      { request: { ...fields, agentId: personal.id } },
+      { args: owned }, { payload: owned },
+      { result: { value: owned } }, { result: { value: owned.request } },
+      { request: { ...fields, sessionId: randomUUID() } },
+      { sessionId: personal.id, request: { ...fields, sessionId: ownReader.id } },
+    ]) await denied(api, owner, method, args, 'not-session-owner');
+  }
   for (const role of roles) {
     await rejectHostCapabilities(api, users[role], group.id, state.groupPath);
   }

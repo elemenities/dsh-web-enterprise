@@ -197,6 +197,9 @@ index-read projection is unchanged.
 - **M6 — Web access to host capabilities.** Refuse terminal, workspace-file
   and desktop-opening requests for every web account. Keep the loopback
   group workspace picker.
+- **M7 — Session mutation authorization.** Require the named source session
+  and current writer access for rename, fork, model selection, prompt,
+  queue changes and cancellation.
 
 ## M3 results
 
@@ -325,6 +328,16 @@ They use scratch directories and no valid application launch target.
 Terminal and workspace-file subscriptions must fail before delivering data
 without interrupting an allowed subscription. Chromium checks the browser
 module list independently of the server denials.
+
+## M7 session mutation contract
+
+Use `payload.args.request.sessionId` in the rc.1 envelope, or
+`request.sessionId` in direct business arguments. Clients relying on a flat
+`sessionId` must move it into `request`. Missing or unauthorized targets
+return HTTP 403 `not-session-owner`, not a native error inside HTTP 200.
+The writer must still have access immediately before dispatch. Revocation
+does not cancel commands already sent. A fork inherits its source's private
+or group scope. Session creation still supports server-generated IDs.
 
 Other unary and direct HTTP routes, settings and credential changes, and
 host filesystem permissions need separate review. Non-root deployments

@@ -50,6 +50,20 @@ enterprise carrier (`lib/host/connection-enterprise.js`):
    `remoteAccess` gate is skipped for owner peers (by design — the carrier is
    the authz layer).
 
+### Session mutations
+
+`session/rename`, `session/fork`, `session/selectModel`, `session/prompt`,
+`session/updateQueue` and `session/cancel` require a nonblank string in
+`request.sessionId` within the RPC arguments. A flat or nested alias cannot
+supply the target. A missing, changed, unknown or nonwritable source returns
+403 `not-session-owner`. For forks the ID in the response is the child, not
+the source of its permissions.
+
+Only the creator can write. For group sessions the creator must still be a
+member and cannot be an auditing administrator. After the access policies
+finish, the server rechecks the login, Peer and writer permission immediately
+before dispatch. Losing access does not undo work already dispatched.
+
 ### Web access to host capabilities
 
 The following restrictions apply to every web account, including session
