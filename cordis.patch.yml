@@ -18,6 +18,23 @@
   disabled: true
 - id: ui-open-in-app
   disabled: true
+# The fallback and module resource seats must not outlive admission.
+- id: web-runtime
+  inject: [webStartup, connection]
+- id: modules
+  inject: [connection]
+# rc.1 session/selectModel also calls saveSelection. Keep the configured
+# default readable but hide the optional profile editor from this caller.
+- id: session-controller
+  isolate: { configEditor: true }
+- id: ui-schedule
+  disabled: true
+- id: ui-account-notifications
+  disabled: true
+- id: cordis-client-runner
+  disabled: true
+- id: ui-cordis
+  disabled: true
 # The Host expands literal session links independently of the combined @ picker.
 - id: session-reference
   disabled: true

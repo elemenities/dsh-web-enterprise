@@ -11,6 +11,12 @@
 - 群组成员可创建自己的会话，只有会话创建者可写。管理员可只读查看群组会话。
 - 在「设置 → 企业管理」中查看当前账户、群组会话或进入管理后台。
 
+## 登录与断线恢复
+
+同一用户名不能重复创建。登录状态暂时无法确认时，点击重试；退出失败不会清除登录状态。退出或更改密码后，同一浏览器的其他标签页会重新检查登录。断线后暂停写入，恢复连接时重新检查群组和会话权限。失去权限会自动刷新页面；新增群组无需手动刷新。工作区选择五分钟内未提交会失效，请重新选择。
+
+除 `/login`、本地 `/api/auth` 接口和 `/favicon.svg` 外，网页和插件资源需要登录。升级时请清理浏览器和代理缓存；新响应的 `private, no-store` 无法撤回旧副本。旧角色中的 `session.read.shared` 和 `session.read.all` 保留但不授予读取权限，群组会话按成员身份开放，管理员只读。
+
 ## 会话写入权限
 
 重命名、分叉、切换模型、发送提示、修改队列和取消运行都要求在执行前仍有写权限。被移出群组后，即使是原创建者也不能再修改该群组的会话。调用这些接口时，请把目标会话 ID 放在 `request.sessionId` 中；只传外层 `sessionId` 会收到 403。
@@ -35,7 +41,7 @@
 
 ## 插件管理
 
-网页端不再提供「插件」面板、插件 `@` 引用或推荐卡片。包括管理员在内的所有账号都不能通过网页插件管理接口查看或更改当前配置中的插件。历史卡片在聊天中隐藏，原始内容仍保留在会话记录中。「更多 → 创建你的插件」仍可起草提示。
+网页端不再提供「插件」面板、插件 `@` 引用或推荐卡片。包括管理员在内的所有账号都不能通过网页插件管理接口查看或更改当前配置中的插件。历史卡片在聊天中隐藏，原始内容仍保留在会话记录中。会话右侧栏的「更多工具 → 创建你的插件」仍可起草提示。
 
 请联系主机运维人员管理插件。智能体的 `plugin_manager` 工具不受上述接口限制：在 `danger-full-access` 模式下或经会话写入者逐次批准后，它仍可更改整个配置，影响所有会话。
 
@@ -50,6 +56,10 @@
 所有网页账号（包括通过回环地址访问的管理员和会话创建者）都不能使用终端、浏览工作区文件，或在主机的桌面应用中打开文件、目录和设置文档。部分入口仍可见，但操作会被拒绝。
 
 创建群组工作区时，只有 `Host` 为回环地址的请求可以使用目录选择器列出和新建目录，或调用系统原生目录选择器。这项检查不验证客户端的网络地址，也不构成文件系统沙箱。
+
+网页管理员也不能控制部署账号、设备、连接器、导入、计划任务、MCP 服务或动态代码，不能操作未绑定的子智能体、后台任务、文档转换或批量归档。部分上游入口仍会显示。可以查看预设、权限和服务商的精简目录；切换会话预设、反馈、目标、固定和归档等操作仍要求当前会话写权限。
+
+仅在同一信任域、回环地址和根路径 `/` 的 `0.3.0-rc.1` 网页配置中验收。运行 `bash acceptance/rc1-release.sh` 并逐张检查七张截图。退出码 0 表示本次本地验收通过，2 表示回归通过但仍有待决项，1 表示检查失败或证据不完整。账号和 MCP 的活动 OAuth 回调尚未验证，不能发布。
 
 ## 从本地源码包安装
 
@@ -96,6 +106,10 @@ dsh plugin --profile web update @duiba/dsh-web-enterprise
 
 Renaming, forking, changing the model, sending a prompt, editing the queue and cancelling a run require write access at dispatch. Losing group membership removes that access even for the session creator. API clients must send `request.sessionId`; a flat `sessionId` alone returns 403.
 
+**Login and recovery:** Duplicate usernames are refused. Retry an unavailable login check or failed logout. Other tabs recheck their login on sign-out or password change. Reconnecting rechecks permissions before restoring writes and the workspace picker. Lost access reloads the page; grants appear in place. Choose a workspace again if the selection sat unused for five minutes. Group membership and built-in administrator audit determine shared reads, not the preserved legacy role flags `session.read.shared` and `session.read.all`.
+
+**Upgrade:** Clear browser and proxy caches. The app shell, scripts and plugin resources now require login and use `private, no-store`; already cached copies cannot be recalled. Only `/login`, the local `/api/auth` endpoints and `/favicon.svg` are public in the ordinary web profile.
+
 Personal images are owner-only. Current members and auditing admins can view images in shared sessions. `session/attachment` requires the exact image reference in the named session’s history, including any inherited fork history. Staging an upload, knowing its ID or having access to another session is insufficient. Unreadable sessions and unmatched references both return 403. Revocation stops further delivery but cannot recall images already received.
 
 Only the current session writer can upload raw or encoded files, copy Markdown or export a ZIP. Group creators must still be members; auditing admins cannot export shared sessions. While signed in, use `GET /api/session.export?sessionId=<URL-encoded-id>&includeDescendants=false` for one log and its referenced attachments. The stock menu and `/export` request a tree; their preflight returns 403 without a download. There is no replacement browser action.
@@ -106,7 +120,7 @@ Unreviewed registered Fetch routes are blocked for everyone, including file prev
 
 Click **Continue** on the Preview Notice. The choice survives refreshes and is shared by the same account’s active tabs, not by other users. Sign-out, revocation or server restart resets it.
 
-**Plugin management:** No web account, including an admin, can inspect or change the profile through the plugin management API. The Plugins panel, plugin `@` references and recommendation cards are unavailable. Chat hides old cards without deleting their text from history. **More → Create your plugin** still starts a draft.
+**Plugin management:** No web account, including an admin, can inspect or change the profile through the plugin management API. The Plugins panel, plugin `@` references and recommendation cards are unavailable. Chat hides old cards without deleting their text from history. **More tools → Create your plugin** in the conversation's right sidebar still starts a draft.
 
 Ask the host operator to manage plugins. The separate `plugin_manager` agent tool can still change the profile for all sessions under `danger-full-access` or with a session writer's approval for each call.
 
@@ -115,5 +129,9 @@ Ask the host operator to manage plugins. The separate `plugin_manager` agent too
 A literal `dsh-session:` link can still be saved or sent to a model. The default web profile no longer attaches another session's contents automatically. Existing messages, snapshots, spill files and exports are not redacted.
 
 **Web access to the host:** The web profile blocks terminals, workspace file browsing and opening files, folders or settings documents in desktop apps, even for admins and session creators on loopback. Some controls may remain visible but refuse the action. The group workspace picker can still list and create directories or use the native folder chooser when the `Host` header names a loopback address. This checks the header, not the client's network address, and is not a filesystem sandbox.
+
+Web administrators cannot manage deployment accounts, devices, connectors, imports, schedules, MCP servers or dynamic code. Unbound child and job controls, document conversion and bulk archive are blocked. Some upstream controls may still appear. Users can read limited preset, permission and provider catalogs. Changing a session's preset, goals, feedback, pin or archive state requires its current writer.
+
+Run `bash acceptance/rc1-release.sh` in a terminal and inspect all seven images. The scope is one trust domain, loopback, root-mounted `/` on `0.3.0-rc.1`. Exit 0 means local acceptance, 2 means regression passed with decisions open, and 1 means failure or incomplete evidence. Active account and MCP OAuth callbacks remain unverified and block release.
 
 The commands above install the local package into the `web` profile. Harness supplies `@deepseek-ai/*` peers; `ws` and `zod` are direct dependencies. Set `DSH_BOOTSTRAP_ADMIN_PASSWORD` before first boot, then sign in as `admin` at the printed `/login` URL. Anonymous requests to `/` return 401. For a disposable profile, see [Reproduce acceptance](docs/migration-dsh-0.3.0-rc.1.md#reproduce-acceptance).

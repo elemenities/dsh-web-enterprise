@@ -16,7 +16,9 @@ The enterprise plugin uses cookie-based session authentication:
 - **Timing-safe comparison**: `crypto.timingSafeEqual` for password verification.
 - **Session cookie**: `dsh_session`, `HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age = min(sessionIdleSeconds, sessionAbsoluteSeconds)` = 604800s (7d) under defaults. Server-side session validity is idle-sliding 7d via `lastSeenAt` with a 30d absolute cap via `expiresAt` (config defaults: idle 604800, absolute 2592000; `cordis.patch.yml` sets the same values).
 - **Bootstrap admin**: seeded from `DSH_BOOTSTRAP_ADMIN_PASSWORD` environment variable on first boot.
-- **Lockout**: configurable failed-login lockout policy.
+- **Lockout**: ten failures per login bucket trigger a 15-minute lockout.
+- **Account creation**: the single-open provider reserves an exact username across hashing and storage. Existing duplicates are not merged.
+- **Recovery**: the login form posts without URL credentials even when scripts are disabled. Only the JSON API accepts credentials. An unavailable check is not logout; retry checks the live cookie. A same-origin tab notification carries only `changed` and never grants access.
 
 ## Authorization
 
@@ -64,6 +66,23 @@ member and cannot be an auditing administrator. After the access policies
 finish, the server rechecks the login, Peer and writer permission immediately
 before dispatch. Losing access does not undo work already dispatched.
 
+On create and fork the server commits the dispatch-time creator and scope
+against the **returned** ID before disclosing success, even after revocation.
+Conflicting ownership is never overwritten. Missing proof or a failed
+ledger commit returns 503. The native Host and ownership store do not form
+one transaction: a crash or storage failure can leave an unowned session.
+Investigate storage before retrying; never infer group ownership at startup.
+
+Commands, goals, skills, feedback, team and preset controls use their
+declared `agentId`, `sessionId` or `request.sessionId`, not aliases. Reads
+require current visibility. Changes, including archive and pin, require the
+writer. Moving a session requires a writable workspace and a readable anchor
+in that same workspace. Only group owners can manage group workspace rows
+and reorder them against other managed rows. Returned registry lists exclude
+hidden IDs. Unused picker reservations expire after five minutes, not during
+dispatch. The legacy shared/read-all role flags do not override membership,
+personal ownership or built-in administrator audit.
+
 ### Web access to host capabilities
 
 The following restrictions apply to every web account, including session
@@ -79,6 +98,15 @@ creators and administrators on loopback or a configured trusted host:
 - WebServer admission denies `/open-in-app` and its descendants, including
   the catalog, icons and launch action. Disabling the browser contribution
   removes the stock control; the server enforces the restriction separately.
+
+The web carriers also deny Host account and connector operations, scheduler
+and delivery controls, import, device enumeration and remote logout, MCP
+management, provider discovery, raw preset declarations, default workspace
+initialization and bulk archive. Document conversion, unbound child and job
+actions, and dynamic code and control are unavailable. Dynamic inventory
+remains filtered by session visibility. Peer-bound device reports and local
+enterprise administration are separate. A visible mixed-provider UI control
+is not evidence of an allowed Host operation.
 
 The group workspace picker is a deliberate exception. `directoryPicker/pick`,
 `directoryPicker/list` and `directoryPicker/createDirectory` require a loopback
@@ -96,6 +124,15 @@ settings, the configured status of named credential references and the
 model catalog. Credential sources and masked previews are omitted. This is
 not credential isolation. The shared Fetch handler refuses all three
 namespaces, including reads.
+
+Five additional query-free, empty-argument catalog reads return display
+fields only: agent and permission presets, LLM providers, configurable
+provider settings keys, and web search/fetch providers. Native diagnostics,
+authorization details and endpoint URLs are not part of these projections.
+The shared carrier refuses these reads. Session writers can select a model
+without changing the deployment default. The web profile isolates the
+session controller from the optional profile editor that rc.1 otherwise
+uses to save the selection as a default.
 
 Deployment writes, native document opening and default model initialization
 are forbidden. The only accepted `settings/mutate` is the rc.1 Preview Notice
@@ -176,6 +213,18 @@ checked. The admission listener still applies the trust fence to them
 for the auth endpoints. `logout` and `session` under `/api/auth` are safe
 unauthenticated by design (idempotent logout; session reports unauthenticated).
 
+Only these anonymous HTTP routes and exact `/favicon.svg` bypass login.
+Frontend fallback and plugin resources also require the current Peer and
+access provider. The serving rows depend on the enterprise connection;
+the WebServer itself does not. Login, auth and admitted static GET/HEAD
+responses, including script validators, use `private, no-store`. Purge old
+browser and intermediary caches when upgrading.
+
+Temporary middleware can receive `/oauth/callback` or
+`/mcp/oauth/callback/<id>` **before** admission. Blocking web initiation and
+checking idle hooks proves nothing about active callback scope. Both decisions
+remain open pending separate authorized evidence or an upstream restriction.
+
 Cached-Peer lifecycle: revocation (logout, disable, delete, admin revoke,
 idle- and absolute-expiry sweep) bumps the user's cache generation, disposes
 the Peer (and thus closes its mux streams), and tombstones the generation so
@@ -222,6 +271,13 @@ and filters initial and live delivery for `workspace/follow`, `session/control`,
 Logout and disable close connections (1001); membership loss invalidates
 the current view (4003, reload), while a grant requires reconnecting (4002).
 Filtering does not retract information delivered before access changed.
+
+A disconnect alone is not logout. Reconnection checks the cookie, roles,
+permissions, writable groups and retained session again. A digest of group
+IDs on the administrator session response detects changed audit visibility;
+it never grants access. A terminal answer through this mux retires copies
+of the same pending frame still queued for other tabs. Delegation (`next`)
+does not settle the prompt. This does not cover independent Host cancellation.
 
 ### Reading session images
 
