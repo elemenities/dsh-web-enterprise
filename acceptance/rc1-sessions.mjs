@@ -104,6 +104,10 @@ async function groupWorkspace(api, owner, { groupPath: path, groupId }) {
   assert.equal(created, true);
   assert.ok(workspace.path === path && workspace.workspaceId);
   await denied(api, owner, 'workspace/create', args, 'workspace-read-only');
+  for (const explicit of [{ path, scopeId: groupId }, { request: { path, scopeId: groupId } }]) {
+    const resolved = await api.rpc(owner, 'workspace/create', explicit);
+    assert.deepEqual(resolved, { workspace, created: false });
+  }
   return workspace.workspaceId;
 }
 
@@ -274,6 +278,13 @@ async function checkVisibility(api, user, role, state, phase) {
     assert.ok(row.groupName === state.groupName && row.ownerName === api.accounts[session.role].displayName);
     assert.ok(row.title === (cold ? '' : session.title), `${role}: ${phase} library title`);
     assert.ok(Number.isFinite(Date.parse(row.updatedAt)) && new Date(row.updatedAt).toISOString() === row.updatedAt);
+  }
+  const owned = shared.filter(session => session.role === role);
+  const shares = exactRows(await api.rpc(user, 'sessionAccessRemote/myShares'), owned, `${role}: ${phase} created shares`);
+  for (const session of owned) {
+    const row = shares.get(session.id);
+    assert.ok(row.ownerId === user.principal.userId && row.groupId === state.groupId
+      && row.visibility === 'group-shared' && row.writable === true, `${role}: ${phase} share authority`);
   }
   const rows = exactRows((await list(api, user)).items, expected, `${role}: list`);
   for (const session of expected) assertFields(rows.get(session.id), session, role);
@@ -535,16 +546,10 @@ async function checkCommands(api, evidence, key, user, agentId) {
   evidence.record(key, commandsOutcome(response));
 }
 
-// An optional policy may abstain and leave argument validation to the gateway.
-// Use only the owner's own live targets; neither refusal is role evidence.
 async function rejectMalformedCommandTargets(api, owner, personalId, groupId) {
   const request = { agentId: groupId };
   for (const args of [{}, { agentId: [personalId] }, { agentId: personalId, request }, { request }]) {
-    const { status, body } = await api.call(owner, 'commands/list', args);
-    const denied = status === 403 && typeof body?.code === 'string' && body.code.length > 0 && !('result' in body);
-    const rejected = status === 200 && body.result?.ok === false && !('value' in body.result)
-      && typeof body.result.error?.code === 'string' && body.result.error.code.length > 0;
-    assert.ok(denied || rejected, 'commands/list: expected rejection of malformed target');
+    await denied(api, owner, 'commands/list', args, 'session-not-readable');
   }
 }
 
@@ -592,14 +597,86 @@ async function membershipChanges(api, users, state, views, group, other, outside
   }, ['reader']);
 }
 
+async function checkBoundOperations(api, users, personal, group) {
+  for (const session of [personal, group]) {
+    const sessionId = session.id;
+    for (const [method, args] of [
+      ['skills/list', { request: { sessionId } }], ['messageFeedback/list', { request: { sessionId } }],
+      ['goals/get', { agentId: sessionId }], ['agentPresets/composed', { agentId: sessionId }],
+    ]) {
+      for (const role of roles) {
+        if (!visible(role, session)) {
+          await denied(api, users[role], method, args, 'session-not-readable');
+          continue;
+        }
+        const { status, headers, body } = await api.call(users[role], method, args);
+        assert.ok(status === 200 && headers.get('cache-control') === 'private, no-store'
+          && body.result?.ok === true, `${method}: ${role} authorized read`);
+      }
+    }
+  }
+  for (const [verb, undo, key] of [['pinSession', 'unpinSession', 'pinnedSessionIds'],
+    ['archiveSession', 'unarchiveSession', 'archivedSessionIds']]) {
+    const args = { request: { sessionId: group.id } };
+    for (const name of [verb, undo]) {
+      const method = `workspace/${name}`;
+      for (const user of [users.reader, users.outsider, users.admin]) await denied(api, user, method, args, 'not-session-owner');
+      const result = await api.rpc(users.owner, method, args);
+      assert.ok(isDeepStrictEqual(result, { [key]: name === verb ? [group.id] : [] }), `${method}: isolated writer receipt`);
+    }
+  }
+}
+
+async function checkForks(api, users, state) {
+  for (const child of state.sessions.filter(row => row.forkOf)) {
+    const { forkOf, id } = child;
+    for (const role of roles) {
+      const user = users[role];
+      const readable = visible(role, child);
+      await checkImage(api, user, { id, image: forkOf.image }, readable);
+      const args = { sessionId: id };
+      if (readable) {
+        assertFields(await api.rpc(user, 'sessionAccessRemote/sessionAccess', args), child, role);
+        const { records } = await api.rpc(user, 'session/events', { request: { address: address(id) } });
+        assert.ok(hasMessage(records, forkOf) && !records.some(({ event }) => event.type === 'assistant/message'),
+          `${role}: fork must inherit exactly the cut, not the later assistant card`);
+      } else await denied(api, user, 'sessionAccessRemote/sessionAccess', args, 'session-not-readable');
+      if (role !== child.role) await denied(api, user, 'session/rename',
+        { request: { sessionId: id, title: 'Denied' } }, 'not-session-owner');
+    }
+    await rename(api, users[child.role], id, child.title);
+  }
+}
+
+async function forkImages(api, users, state, sources) {
+  for (const source of sources) {
+    const owner = users[source.role];
+    const { records } = await api.rpc(owner, 'session/events', { request: { address: address(source.id) } });
+    const cut = records.find(row => hasMessage([row], source));
+    assert.ok(Number.isSafeInteger(cut?.event.seq), 'missing image fork boundary');
+    const { sessionId: id } = await api.rpc(owner, 'session/fork', { request: { sessionId: source.id, atSeq: cut.event.seq } });
+    assert.ok(typeof id === 'string' && id.trim() && !state.sessions.some(row => row.id === id), 'distinct fork ID');
+    state.sessions.push({ id, role: source.role, scopeId: source.scopeId, title: title('Fork'), forkOf: source });
+  }
+  await checkForks(api, users, state);
+}
+
 export async function sessions(api, markers, settings, evidence) {
   const users = await signIn(api);
   const { owner, reader, admin, outsider } = users;
   const { personalIds, personalPaths } = await personalWorkspaces(api, users);
   await denied(api, owner, 'session/create', { request: {} }, 'workspace-required');
   await denied(api, reader, 'session/create', { request: { workspaceId: personalIds.owner } }, 'workspace-not-readable');
+  const auditScopes = async ids => {
+    const response = await api.request('/api/auth/session', admin);
+    assert.ok(response.status === 200 && response.headers.get('cache-control') === 'private, no-store'
+      && response.headers.get('x-dsh-audit-scopes') === createHash('sha256').update(JSON.stringify(ids)).digest('hex')
+      && (await response.json()).authenticated === true, 'administrator audit scope digest');
+  };
+  await auditScopes([]);
   const groupName = title('Shared');
   const groupId = await createGroup(api, users, groupName);
+  await auditScopes([groupId]);
   const seeds = JSON.parse(await readFile(join(api.root, 'image-seeds.json'), 'utf8'));
   const personal = { ...markers.personal, image: seeds[markers.personal.id], role: 'owner', scopeId: 'personal', title: title('Private') };
   const group = { ...markers.group, image: seeds[markers.group.id], role: 'owner', scopeId: groupId, title: title('Conversation') };
@@ -681,6 +758,9 @@ export async function sessions(api, markers, settings, evidence) {
     for (const role of roles) await checkFollow(views[role], state, 'live');
     await membershipChanges(api, users, state, views, group, other, ownOutsider, evidence);
   });
+  users.reader = await api.login(api.accounts.reader);
+  await forkImages(api, users, state, [personal, group]);
+  await checkBoundOperations(api, users, personal, group);
   await assert.rejects(stat(join(api.root, 'm11-policy-seen')), { code: 'ENOENT' });
   return state;
 }
@@ -699,7 +779,7 @@ export async function persisted(api, state, priorRef, evidence) {
   await rejectPluginAccess(api, users.owner);
   await rejectReferenceAccess(api, users.owner, state.groupSessionId);
   await rejectImageSubstitutions(api, users, state);
-  // The browser should see one named live row alongside the other cold library row.
+  // Check the cold roster and the mixed library before activating either fork.
   await rename(api, users.owner, state.groupSessionId, state.groupTitle);
   for (const role of roles) await checkCommands(api, evidence, `5-${role}`, users[role], state.groupSessionId);
   const rows = await api.rpc(users.reader, 'sessionAccessRemote/library');
@@ -709,6 +789,7 @@ export async function persisted(api, state, priorRef, evidence) {
   await watching(api, users, state, 'cold', async views => {
     for (const role of roles) await checkFollow(views[role], state, 'cold');
   });
+  await checkForks(api, users, state);
   const group = state.sessions.find(session => session.id === state.groupSessionId);
   await readExports(api, users.owner, state, group);
   await rejectExports(api, users.reader, group.id);

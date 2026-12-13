@@ -152,8 +152,14 @@ export async function events(api, users, state, markers) {
     await post('owner', tuple(owner, allow), denied);
     await post('owner', tuple(other, next), denied);
 
-    // Both requests are live while testing mismatched Peers and capabilities.
+    // A new generation must see only the new request through the start fence.
+    const settledId = owner.eventId;
+    const fresh = await open('owner');
     await start(shared, personal);
+    assert.ok(fresh.eventId === owner.eventId && fresh.eventId !== settledId, 'Stale interaction on a new generation');
+    await close(fresh);
+
+    // Both requests are live while testing mismatched Peers and capabilities.
     assert.ok(owner.eventId === other.eventId && reader.eventId !== owner.eventId, 'Bad concurrent event identities');
     for (const outcome of [allow, next, reject(shared.reason)]) {
       await post('reader', tuple(owner, outcome), denied);

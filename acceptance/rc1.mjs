@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { addAbortSignal } from 'node:stream';
 import { text } from 'node:stream/consumers';
@@ -15,14 +15,14 @@ import WebSocket from 'ws';
 import { defaultReferences, sessions, persisted } from './rc1-sessions.mjs';
 import { triggers } from './rc1-events.mjs';
 import {
-	rejectHostCapabilities, rejectOperations, rejectPluginAccess, rejectReferenceAccess, rejectSettingsAtAdmission,
+	rejectDeployment, rejectHostCapabilities, rejectOperations, rejectPluginAccess, rejectReferenceAccess, rejectSettingsAtAdmission,
 } from './rc1-fetch.mjs';
 import { browser } from './rc1-browser.mjs';
-import { validateReceipt } from './rc1-release-gate.mjs';
+import { validatePack, validateReceipt } from './rc1-release-gate.mjs';
 import { directCases, validateDirectCases } from './rc1-direct-cases.mjs';
 import { directSignal } from './rc1-direct-registry.mjs';
 import {
-	checkGuest, checkInvalidated, checkLogout, checkSession, checkShell, checkSignedIn, checkTrustedHost, checkUnavailable, readLogin,
+	authError, checkGuest, checkInvalidated, checkLogout, checkSession, checkShell, checkSignedIn, checkTrustedHost, checkUnavailable, readLogin,
 } from './rc1-direct.mjs';
 import { browserMinimums, roleCases, unaryCases } from './rc1-unary-cases.mjs';
 import { createRoleEvidence, unarySignal, usersOutcome, validateCases } from './rc1-unary.mjs';
@@ -39,7 +39,7 @@ const accounts = Object.fromEntries(['admin', 'owner', 'reader', 'outsider'].map
 const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 function install(diag) {
-	assert.ok(plugin && root.startsWith('/') && resolve(root) !== '/');
+	assert.ok(root.startsWith('/') && resolve(root) !== '/' && plugin === join(root, 'runtime/check') && plugin === process.cwd());
 	for (const [name, dir] of Object.entries({
 		HOME: 'home', DSH_HOME: 'dsh', DSH_AGENTS_HOME: 'agents', TMPDIR: 'tmp',
 		PNPM_HOME: 'pnpm', PLAYWRIGHT_BROWSERS_PATH: 'browsers', npm_config_cache: 'cache/npm',
@@ -61,8 +61,13 @@ function install(diag) {
 	assert.equal(process.version, 'v26.13.1');
 	assert.equal(run(process.execPath, cli, '--version'), '0.3.0-rc.1');
 	assert.equal(run(join(modules, '.bin/pnpm'), '--version'), '11.28.5');
-	const [pack] = JSON.parse(run('npm', 'pack', plugin, '--ignore-scripts', '--json', '--pack-destination', cwd));
-	assert.equal(pack.name, '@duiba/dsh-web-enterprise');
+	const packages = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', cwd],
+		{ cwd: plugin, encoding: 'utf8', timeout: 60000 }));
+	assert.equal(packages.length, 1);
+	const [pack] = packages;
+	const sources = ['lib', 'src'].flatMap(dir => readdirSync(join(plugin, dir), { recursive: true, withFileTypes: true })
+		.filter(entry => entry.isFile()).map(entry => relative(plugin, join(entry.parentPath, entry.name))));
+	validatePack(pack, sources);
 	run(process.execPath, cli, 'plugin', '--profile', 'web', 'add', `file:${join(cwd, pack.filename)}`);
 	const manifest = JSON.parse(readFileSync(join(profile, 'package.json')));
 	assert.deepEqual(manifest.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', pack.name]);
@@ -227,6 +232,7 @@ async function rejectAtAdmission(api, user, admission) {
 	await rejectHostCapabilities(api, user, sessionId, api.root, admission);
 	await rejectSettingsAtAdmission(api, user, admission);
 	await rejectPluginAccess(api, user, { admission });
+	await rejectDeployment(api, user, admission);
 	await rejectReferenceAccess(api, user, sessionId, '', admission);
 }
 
@@ -238,10 +244,22 @@ async function admission(api, evidence) {
 	const foreign = 'https://untrusted.invalid';
 	const admin = await login(accounts.admin);
 	await rejectAtAdmission(api, admin, { status: 403, origin: foreign });
-	await checkSignedIn(api, admin);
-	for (const account of [accounts.owner, accounts.reader, accounts.outsider]) {
+	const scripts = await checkSignedIn(api, admin);
+	for (const account of [accounts.owner, accounts.reader]) {
 		await rpc(admin, 'authAdmin/createUser', { ...account, roles: ['member'] });
 	}
+	const contenders = [accounts.outsider, { ...accounts.outsider, password: password() }];
+	const results = await Promise.all(contenders.map(account => call(admin, 'authAdmin/createUser', { ...account, roles: ['member'] })));
+	const winner = results.findIndex(({ status, body }) => status === 200 && body.result?.ok === true);
+	assert.ok(winner >= 0, 'missing create winner');
+	const loser = results[1 - winner];
+	assert.ok(loser.status === 200 && loser.body.result?.ok === false
+		&& loser.body.result.error?.code === 'gateway/internal' && loser.body.result.error.message.startsWith('[username-exists]'));
+	accounts.outsider = contenders[winner];
+	const matches = (await rpc(admin, 'authAdmin/users')).filter(row => row.username === accounts.outsider.username);
+	assert.ok(matches.length === 1 && matches[0].userId === results[winner].body.result.value.userId);
+	await authError(api.request('/api/auth/login', null, contenders[1 - winner]), 401, 'invalid-credentials');
+	await checkSession(api, await login(accounts.outsider), true);
 	const member = await login(accounts.reader);
 	for (const [key, user] of [['1-admin', admin], ['1-reader', member]]) {
 		const response = await call(user, 'authAdmin/users', {});
@@ -256,7 +274,7 @@ async function admission(api, evidence) {
 		assert.equal((await closed)[0], 1001);
 	});
 	await checkLogout(api, undefined);
-	await checkInvalidated(api, admin);
+	await checkInvalidated(api, admin, scripts);
 	await deniedSocket(socket(admin), 401);
 	await revoked(admin);
 	const fresh = await login(accounts.admin);
@@ -268,12 +286,12 @@ async function admission(api, evidence) {
 		await update(true);
 		assert.equal((await closed)[0], 1001);
 	});
-	await checkInvalidated(api, member);
+	await checkInvalidated(api, member, scripts);
 	await revoked(member);
 	await checkSession(api, fresh, true);
 	await checkShell(api, fresh);
 	await update(false);
-	await checkInvalidated(api, member);
+	await checkInvalidated(api, member, scripts);
 	await revoked(member);
 	await checkSession(api, await login(accounts.reader), true);
 }

@@ -13,7 +13,7 @@ try {
   if (process.version !== 'v26.13.1' || process.argv.length !== 2 || !process.stdin.isTTY ||
       !root || !isAbsolute(root) || root === '/' || root !== resolve(root)) throw new Error();
   const check = join(root, 'runtime/check');
-  if (process.cwd() !== check || import.meta.dirname !== join(check, 'acceptance')) throw new Error();
+  if (process.env.PLUGIN !== check || process.cwd() !== check || import.meta.dirname !== join(check, 'acceptance')) throw new Error();
   requireFreshRoot();
   const {
     collectRun, captureNames, verifyCaptures, confirmReview,

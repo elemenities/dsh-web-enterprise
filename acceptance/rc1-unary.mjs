@@ -339,21 +339,74 @@ export function createRoleEvidence(roleCases) {
   };
 }
 
-export function auditPost(pathname, casesById, seen) {
+export function auditPost(pathname, casesById) {
   if (pathname === '/api/auth/login' || pathname === '/api/auth/logout' || pathname === '/api/session/uploadFileBinary') return true;
   if (!pathname.startsWith('/api/')) return false;
   const id = pathname.slice(5);
   const row = casesById.get(id);
   if (id === settlement) return row?.state === 'special';
-  if (row?.state !== 'bound') return false;
-  seen.add(id);
-  return true;
+  return row?.state === 'bound';
 }
 
-export function checkBrowserMinimums(required, seen) {
-  for (const id of required) {
-    if (!seen.has(id)) throw new Error(`missing-browser-operation ${id}`);
+// The same successful exchange is required for explicit UI assertions and
+// scenario minimums. Void successes have no value field on the JSON wire.
+export async function rpcValue(response, origin, method) {
+  const url = `${origin}/api/${method}`;
+  const request = response?.request();
+  const headers = response?.headers();
+  if (!request || request.url() !== url || request.method() !== 'POST' || request.redirectedFrom()
+    || response.url() !== url || response.status() !== 200
+    || headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json'
+    || Object.hasOwn(headers, 'location') || await response.finished()) throw new Error('invalid-browser-response');
+  const sent = request.postDataJSON();
+  const body = await response.json();
+  if (!record(sent) || sent.type !== 'client-request' || sent.method !== method || !text(sent.rpcId)
+    || !record(body) || body.type !== 'server-response' || body.rpcId !== sent.rpcId
+    || !record(body.result) || body.result.ok !== true || Object.hasOwn(body.result, 'error')) {
+    throw new Error('invalid-browser-response');
   }
+  return body.result.value;
+}
+
+// One observer per role, bound to its primary page. Retire a generation as
+// soon as navigation starts; only a committed shell can enroll new requests.
+export function createBrowserEvidence(origin, frame, required) {
+  const missing = new Set(required);
+  const pending = new Set();
+  let generation;
+  return {
+    navigated(current) {
+      if (current === frame && !generation && current.url() === `${origin}/`) generation = Symbol();
+    },
+    start(request) {
+      if (request.frame() !== frame) return;
+      if (request.isNavigationRequest()) {
+        generation = undefined;
+        return;
+      }
+      if (!generation || !missing.size || request.method() !== 'POST') return;
+      const url = request.url();
+      const prefix = `${origin}/api/`;
+      if (!url.startsWith(prefix)) return;
+      const method = url.slice(prefix.length);
+      if (!missing.has(method)) return;
+      const enrolled = generation;
+      const check = request.response().then(async response => {
+        if (enrolled !== generation || !response || response.request() !== request) return;
+        await rpcValue(response, origin, method);
+        if (enrolled === generation) missing.delete(method);
+      }).catch(() => {
+        // Aborts and denials never count. A later success may still qualify.
+      }).finally(() => pending.delete(check));
+      pending.add(check);
+    },
+    async settle() {
+      while (pending.size) await Promise.all(pending);
+    },
+    finish() {
+      for (const id of missing) throw new Error(`missing-browser-operation ${id}`);
+    },
+  };
 }
 
 export function releaseVerdict(unaryCases) {

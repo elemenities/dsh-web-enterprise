@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import {
-  collectRun, confirmReview, policyCode, reportCode, validateReceipt, verifyCaptures,
+  collectRun, confirmReview, policyCode, reportCode, validatePack, validateReceipt, verifyCaptures,
 } from '../acceptance/rc1-release-gate.mjs';
 
 const files = ['/check/one.mjs', '/check/two.mjs'];
@@ -78,7 +78,7 @@ function evidence() {
   return {
     integrity: `sha512-${Buffer.alloc(64, 1).toString('base64')}`,
     runtime: 'a'.repeat(64), profile: 'b'.repeat(64),
-    cache: { login: 'absent', session: 'no-store', shell: 'private' },
+    cache: { login: 'no-store', session: 'no-store', shell: 'no-store' },
     boots: ['admission', 'without-access', 'seeded', 'registrations', 'restart'],
     contexts: ['admin', 'outsider', 'owner', 'reader', 'new member'],
     captures: names.map(name => [name, 'c'.repeat(64)]),
@@ -108,10 +108,30 @@ test('packed evidence requires the same passing test, entry and invocation', asy
   }
 });
 
-test('receipt permits absent cache directives but rejects incomplete, extra or malformed evidence', () => {
-  const valid = evidence();
-  valid.cache.shell = 'other';
-  validateReceipt(valid);
+test('package manifest covers all snapshot sources and excludes tests, dependencies and evidence', () => {
+  const sources = ['lib/index.js', 'lib/client.js', 'src/core/index.ts', 'lib/host/stream-access.js',
+    ...['auth-local', 'api-enterprise-remotes', 'connection-enterprise', 'session-access', 'ui-enterprise'].map(name => `lib/host/${name}.js`)];
+  const files = ['package.json', 'README.md', 'cordis.patch.yml', ...sources].map(path => ({ path }));
+  const pack = { name: '@duiba/dsh-web-enterprise', integrity: evidence().integrity, filename: 'plugin.tgz', files };
+  validatePack(pack, sources);
+  for (const missing of files) {
+    assert.throws(() => validatePack({ ...pack, files: files.filter(row => row !== missing) }, sources), /invalid-package/);
+  }
+  for (const path of ['test/smoke.test.mjs', 'acceptance/rc1.mjs', 'node_modules/pkg/x.js', 'reader.png', 'lib/client.js']) {
+    assert.throws(() => validatePack({ ...pack, files: [...files, { path }] }, sources), /invalid-package/);
+  }
+  assert.throws(() => validatePack({ ...pack, filename: '../plugin.tgz' }, sources), /invalid-package/);
+});
+
+test('receipt requires no-store for all identity-bearing responses and complete evidence', () => {
+  validateReceipt(evidence());
+  for (const key of ['login', 'session', 'shell']) {
+    for (const value of ['absent', 'private', 'other']) {
+      const receipt = evidence();
+      receipt.cache[key] = value;
+      assert.throws(() => validateReceipt(receipt), { message: 'invalid-packed-evidence' });
+    }
+  }
   for (const change of [
     r => { r.boots.pop(); }, r => { r.boots.reverse(); }, r => { r.contexts[1] = 'reader'; },
     r => { r.contexts.pop(); }, r => { r.captures.pop(); }, r => { r.captures[0] = r.captures[1]; },

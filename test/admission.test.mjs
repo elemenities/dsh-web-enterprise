@@ -6,6 +6,7 @@
 // the installed dsh runtime to be resolvable (same gate as smoke.test.mjs).
 import { test } from "node:test";
 import assert from "node:assert";
+import { targets, invalidTargets } from "./unary-targets.mjs";
 
 const PLUGIN = "../lib/host/connection-enterprise.js";
 
@@ -29,6 +30,90 @@ function requestOf(headers, pathname = "/api/session/list") {
 }
 
 const LOOPBACK = { host: "127.0.0.1:3080" };
+
+test("local accounts reserve only an exact username until storage succeeds or fails", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { Context } = await import("@deepseek-ai/cordis");
+	const { LocalAuthService } = await import("../lib/host/auth-local.js");
+	const auth = new LocalAuthService(new Context(), {});
+	auth.users = new Map();
+	auth.roles = new Map([["member", {}]]);
+	const started = Promise.withResolvers(), release = Promise.withResolvers();
+	let fail = true;
+	auth.users.put = async (id, record) => {
+		if (record.username === "One") {
+			started.resolve();
+			await release.promise;
+		}
+		if (record.username === "retry" && fail) throw new Error("storage failed");
+		auth.users.set(id, record);
+	};
+	const create = name => auth.createUser(name, name, "test-only-password", ["member"]);
+	const first = create("One");
+	const duplicate = { code: "username-exists" };
+	await assert.rejects(create("One"), duplicate);
+	await started.promise;
+	await assert.rejects(create("One"), duplicate);
+	assert.equal((await create("one")).username, "one");
+	release.resolve();
+	assert.equal((await first).username, "One");
+	await assert.rejects(create("One"), duplicate);
+	await assert.rejects(create("retry"), /storage failed/);
+	fail = false;
+	assert.equal((await create("retry")).username, "retry");
+	assert.equal(auth.listUsers().filter(user => user.username === "One").length, 1);
+});
+
+test("auth service failures are private and cannot clear a cookie or detach a failing promise", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { Context } = await import("@deepseek-ai/cordis");
+	const { apply } = await import("../lib/host/auth-local.js");
+	const ctx = new Context();
+	const routes = new Map();
+	const tables = new Map(["users", "roles", "groups", "login_sessions"].map(name => [name, new Map()]));
+	for (const table of tables.values()) table.put = async (id, row) => { table.set(id, row); };
+	ctx.provide("storageDomain", { open: async () => ({
+		table: name => tables.get(name), global: { get: () => ({}), set: async () => {} }, close() {},
+	}) });
+	const mounted = Promise.withResolvers();
+	ctx.provide("webServer", { register(route) {
+		routes.set(route.path, route);
+		if (routes.has("/login") && routes.has("/api/auth")) mounted.resolve();
+		return () => routes.delete(route.path);
+	} });
+	const fiber = ctx.plugin(apply, { bootstrapAdminPassword: "test-only-password" });
+	t.after(() => fiber.dispose());
+	await mounted.promise;
+	const auth = ctx.get("auth");
+	await auth.whenReady();
+	let lookups = 0;
+	auth.resolveToken = async () => { lookups++; throw new Error("private-sentinel"); };
+	async function run(url, method, headersSent = false) {
+		const req = { method, url, headers: { ...LOOPBACK, cookie: "dsh_session=probe" } };
+		const headers = new Headers();
+		const res = {
+			headersSent, headers,
+			setHeader(name, value) { headers.set(name, value); },
+			writeHead(status, fields) { this.status = status; for (const [key, value] of Object.entries(fields)) headers.set(key, value); },
+			end(body) { this.body = body; }, destroy() { this.destroyed = true; },
+		};
+		await routes.get(url === "/login" ? url : "/api/auth").handler(req, res);
+		assert.equal(headers.get("cache-control"), "private, no-store");
+		assert.equal(headers.has("set-cookie"), false);
+		return res;
+	}
+	assert.equal((await run("/login", "POST")).status, 405);
+	assert.equal(lookups, 0);
+	const head = await run("/login", "HEAD");
+	assert.equal(head.status, 503);
+	assert.equal(head.body, undefined);
+	assert.equal((await run("/api/auth/session", "GET", true)).destroyed, true);
+	auth.resolveToken = async () => undefined;
+	auth.logout = async () => { throw new Error("private-sentinel"); };
+	const failed = await run("/api/auth/logout", "POST");
+	assert.equal(failed.status, 503);
+	assert.deepEqual(JSON.parse(failed.body), { code: "unavailable", message: "Authentication unavailable." });
+});
 
 test("admission: untrusted Host denies 403 before any session lookup", async (t) => {
 	if (!await runtimeAvailable(t)) return;
@@ -195,7 +280,7 @@ test("admission: stale generation (revoked after resolution) denies 401", async 
 	assert.deepStrictEqual(decision, { kind: "deny", status: 401 });
 });
 
-test("admission: anonymous policy skips credential verification", async (t) => {
+test("admission: only exact public exceptions under anonymous HTTP skip credentials", async (t) => {
 	if (!await runtimeAvailable(t)) return;
 	const { createEnterpriseAuthorizer } = await import(PLUGIN);
 	let syncCalls = 0;
@@ -206,9 +291,18 @@ test("admission: anonymous policy skips credential verification", async (t) => {
 		])),
 		[],
 	);
-	const decision = authorize(requestOf(LOOPBACK, "/some-asset"), "anonymous");
-	assert.deepStrictEqual(decision, { kind: "allow" });
-	assert.strictEqual(syncCalls, 0, "anonymous routes must not consult sessions");
+	const stale = { ...LOOPBACK, cookie: "dsh_session=stale" };
+	for (const path of ["/login", "/favicon.svg", "/api/auth", "/api/auth/login"]) {
+		assert.deepEqual(authorize(requestOf(stale, path), "anonymous"), { kind: "allow" });
+		assert.deepEqual(authorize(requestOf(LOOPBACK, path), "required"), { kind: "deny", status: 401 });
+	}
+	assert.equal(syncCalls, 0);
+	for (const path of ["/login/", "/%6cogin", "/favicon.svg.map", "/plugins", "/plugins/a.js", "/index.html",
+		"/api/authentic", "/api%2fauth", "/chunks/b.js.map", "/assets/a.js", "/unknown"]) {
+		assert.deepEqual(authorize(requestOf(stale, path), "anonymous"), { kind: "deny", status: 401 });
+		assert.deepEqual(authorize(requestOf({ ...stale, origin: "https://elsewhere.invalid" }, path), "anonymous"), { kind: "deny", status: 403 });
+	}
+	assert.equal(syncCalls, 11);
 });
 
 test("admission: cross-site request is denied by the trust fence", async (t) => {
@@ -252,6 +346,75 @@ test("admission: Origin mismatch on a trusted host is denied", async (t) => {
 	);
 	const decision = authorize(requestOf({ host: "app.internal:3080", origin: "http://other.internal:3080" }), "required");
 	assert.deepStrictEqual(decision, { kind: "deny", status: 403 });
+});
+
+test("resource seats withdraw with connection; request middleware delegates once and restores writeHead", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { Context } = await import("@deepseek-ai/cordis");
+	const { apply } = await import(PLUGIN);
+	const ctx = new Context();
+	ctx.provide("webServer", { register: () => () => {} });
+	let serving = false;
+	const points = [];
+	const admission = () => ctx.bail("webserver/authorize", requestOf(LOOPBACK, "/plugins/client.js"), "anonymous");
+	const seats = ctx.inject(["connection"], scope => {
+		serving = true;
+		points.push(admission()?.status);
+		scope.effect(() => () => {
+			points.push(admission()?.status);
+			serving = false;
+		});
+	});
+	t.after(() => seats.dispose());
+	async function exchange(url, method, status, fields, reason = false) {
+		let writes = 0, calls = 0, received;
+		const res = { writeHead(code, ...args) {
+			writes++;
+			assert.equal(this, res);
+			assert.equal(status, code);
+			if (reason) assert.equal(args.shift(), "OK");
+			[received] = args;
+			return this;
+		} };
+		const original = res.writeHead;
+		await ctx.waterfall("webserver/request", { url, method }, res, async () => {
+			calls++;
+			assert.equal(reason ? res.writeHead(status, "OK", fields) : res.writeHead(status, fields), res);
+		});
+		assert.equal(writes, 1);
+		assert.equal(calls, 1);
+		assert.equal(res.writeHead, original);
+		return received;
+	}
+	const fields = { "cache-Control": "public", "Content-Encoding": "gzip", etag: "validator" };
+	for (let cycle = 0; cycle < 2; cycle++) {
+		const carrier = ctx.plugin(apply, { trustedHosts: [] });
+		await carrier;
+		await new Promise(resolve => setImmediate(resolve));
+		assert.ok(serving);
+		assert.equal(admission()?.status, 401);
+		for (const url of ["/", "/index.html", "/%69ndex.html", "/assets/x.js", "/plugins/??x", "/missing"]) {
+			for (const method of ["GET", "HEAD"]) {
+				assert.deepEqual(await exchange(url, method, 304, fields, true),
+					{ "Cache-Control": "private, no-store", "Content-Encoding": "gzip", etag: "validator" });
+			}
+		}
+		assert.deepEqual(await exchange("/", "GET", 200, ["Cache-Control", "public", "etag", "v"]), ["etag", "v", "Cache-Control", "private, no-store"]);
+		for (const path of ["/api", "/api/test", "/login", "/favicon.svg", "/open-in-app/open", "/oauth/callback", "/mcp/oauth/callback/x"]) {
+			assert.equal(await exchange(path, "GET", 200, fields), fields);
+		}
+		assert.equal(await exchange("/", "POST", 405, fields), fields);
+		const res = { writeHead() {} };
+		const original = res.writeHead;
+		await assert.rejects(ctx.waterfall("webserver/request", { url: "/", method: "GET" }, res, async () => { throw new Error("stop"); }), /stop/);
+		assert.equal(res.writeHead, original);
+		await carrier.dispose();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(serving, false);
+		assert.equal(admission(), undefined);
+		assert.equal(await exchange("/", "GET", 200, fields), fields);
+	}
+	assert.deepEqual(points, [401, 401, 401, 401]);
 });
 
 test("peer cache: full lifecycle through the real service (mint, revoke, re-admit)", async (t) => {
@@ -439,6 +602,56 @@ test("rc.1 session mutations require the current sole writer of the source", asy
 	await check("mine", owner, undefined);
 });
 
+test("each governed rc.1 method binds only its own canonical target and current authority", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { access, owner, policy, members } = await mutationFixture();
+	const reader = { userId: "reader", roles: ["member"] };
+	const outsider = { userId: "outsider", roles: [], permissions: ["session.read.shared", "session.read.all"] };
+	const admin = { userId: "admin", roles: ["admin"] };
+	access.workspaces.set("w", { kind: "group", groupId: "group" });
+	access.workspaces.set("personal", { kind: "personal", ownerId: "owner" });
+	access.workspaceRegistry().get = id => ({ sessionIds: id === "w" ? ["shared"] : ["mine"] });
+	for (const [endpoint, build, read] of targets) {
+		const denial = read ? "session-not-readable" : "not-session-owner";
+		const check = async (principal, args, allowed = false) => {
+			assert.equal((await policy(endpoint, args, principal))?.code, allowed ? undefined : denial, endpoint);
+		};
+		const valid = build("shared");
+		for (const args of [...invalidTargets(build), Object.create(valid)]) await check(owner, args);
+		if (valid.request?.sessionId) await check(owner, { request: Object.create(valid.request) });
+		await check(owner, build("mine"), true);
+		await check(owner, valid, true);
+		await check(outsider, valid);
+		for (const other of [reader, admin]) {
+			await check(other, valid, read);
+			await check(other, build("mine"));
+		}
+		members.delete("owner");
+		await check(owner, valid);
+		members.add("owner");
+		await check(owner, valid, true);
+	}
+});
+
+test("workspace policy checks both management anchors and exact creation scope", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { access, owner, policy } = await mutationFixture();
+	access.workspaces.set("w", { kind: "group", groupId: "group" });
+	for (const endpoint of ["workspace/rename", "workspace/delete", "workspace/insertBefore"]) {
+		assert.equal(await policy(endpoint, { request: { workspaceId: "w" } }, owner), undefined);
+		for (const args of [{}, { workspaceId: "w" }, { request: { workspaceId: "w", beforeWorkspaceId: "hidden" } }]) {
+			assert.equal((await policy(endpoint, args, owner)).code, "workspace-read-only");
+		}
+	}
+	for (const args of [{ scopeId: "group" }, { request: { scopeId: "group" } }]) {
+		assert.equal(await policy("workspace/create", args, owner), undefined);
+		access.failWorkspaceCreation(owner);
+	}
+	for (const args of [{ scopeId: "group", request: {} }, { request: { scopeId: 7 } }, { args: { scopeId: "group" } }]) {
+		assert.equal((await policy("workspace/create", args, owner)).code, "workspace-read-only");
+	}
+});
+
 test("command, skill and message feedback directories follow current session read access", async t => {
 	if (!await runtimeAvailable(t)) return;
 	const { policy, owner, members } = await mutationFixture();
@@ -502,29 +715,58 @@ test("rc.1 session mutations authorize only the own request.sessionId without al
 	}
 });
 
-test("fork ledger inherits source scope, preserves existing children and rechecks membership", async t => {
+test("ownership tickets survive revocation, not as grants, and competing commits cannot replace a child", async t => {
 	if (!await runtimeAvailable(t)) return;
 	const { access, owner, members } = await mutationFixture();
-	access.sessions.put = async (id, row) => { access.sessions.set(id, row); };
-
-	await access.recordFork(owner, "mine", "private-child");
+	const started = Promise.withResolvers(), finish = Promise.withResolvers();
+	let puts = 0;
+	access.sessions.put = async (id, row) => {
+		if (id === "group-child") {
+			puts++;
+			started.resolve();
+			await finish.promise;
+		}
+		access.sessions.set(id, row);
+	};
+	const mine = access.prepareFork(owner, "mine");
+	await access.commitOwnership(mine, "private-child");
 	const personal = access.sessions.get("private-child");
 	assert.strictEqual(personal.ownerId, "owner");
 	assert.strictEqual(personal.visibility, "personal-private");
 	assert.strictEqual(Object.hasOwn(personal, "groupId"), false);
 
-	await access.recordFork(owner, "shared", "group-child");
+	access.workspaces.set("w", { kind: "group", groupId: "group" });
+	const ticket = access.prepareCreation(owner, "w");
+	assert.ok(Object.isFrozen(ticket));
+	assert.deepEqual(ticket, access.prepareFork(owner, "shared"));
+	members.delete("owner");
+	assert.equal(access.prepareFork(owner, "shared"), undefined);
+	assert.equal(access.prepareCreation(owner, "w"), undefined);
+	const commit = access.commitOwnership(ticket, "group-child");
+	await started.promise;
+	const duplicate = access.commitOwnership(ticket, "group-child");
+	const conflict = assert.rejects(access.commitOwnership(mine, "group-child"), /session-access-conflict/);
+	finish.resolve();
+	await Promise.all([commit, duplicate, conflict]);
+	assert.equal(puts, 1);
 	const shared = access.sessions.get("group-child");
 	assert.strictEqual(shared.ownerId, "owner");
 	assert.strictEqual(shared.visibility, "group-shared");
 	assert.strictEqual(shared.groupId, "group");
 
-	await access.recordFork(owner, "shared", "foreign");
+	await access.commitOwnership(ticket, "group-child");
+	assert.equal(shared, access.sessions.get("group-child"));
+	assert.ok(Number.isFinite(Date.parse(shared.createdAt)));
+	await assert.rejects(access.commitOwnership(ticket, "foreign"), /session-access-conflict/);
 	assert.deepStrictEqual(access.sessions.get("foreign"), { visibility: "personal-private", ownerId: "reader" });
-
-	members.delete("owner");
-	await assert.rejects(access.recordFork(owner, "shared", "revoked-child"), /\[not-session-owner\]/);
-	assert.strictEqual(access.sessions.has("revoked-child"), false);
+	const legacy = { ...owner, permissions: ["session.read.shared", "session.read.all"] };
+	assert.deepEqual(access.myShares(legacy), []);
+	assert.equal(access.canRead(legacy, "group-child"), false);
+	assert.equal(access.canRead({ userId: "reader", roles: [], permissions: [] }, "group-child"), true);
+	assert.equal(access.canRead({ userId: "admin", roles: ["admin"] }, "group-child"), true);
+	assert.ok(access.myShares({ ...owner, roles: ["admin"] }).every(row => !row.writable));
+	members.add("owner");
+	assert.deepEqual(access.myShares(owner).map(row => [row.sessionId, row.writable]), [["shared", true], ["group-child", true]]);
 });
 
 test("rc.1 reads use the dispatched target, including direct-child history", async t => {
@@ -897,19 +1139,90 @@ test("a lost picker can be superseded after reload without invalidating an activ
 	assert.throws(() => access.beginWorkspaceCreation(first, "group"), /in-progress/);
 });
 
+for (const workspaceReservation of [undefined, "picker"]) {
+	test(`workspace reservation ${workspaceReservation ?? "headerless"} expires at exactly five minutes, never during dispatch`, async t => {
+		if (!await runtimeAvailable(t)) return;
+		const { access } = await accessFixture();
+		t.mock.timers.enable({ apis: ["Date"] });
+		const principal = { userId: "owner", roles: ["member"], workspaceReservation };
+		const other = { ...principal, workspaceReservation: workspaceReservation ? undefined : "other" };
+		access.beginWorkspaceCreation(principal, "group");
+		t.mock.timers.tick(299999);
+		access.cancelWorkspaceCreation(other);
+		assert.equal(access.admitWorkspaceCreation(principal, "group"), false);
+		assert.equal(access.admitWorkspaceCreation(principal), true);
+		t.mock.timers.tick(300001);
+		access.cancelWorkspaceCreation(principal);
+		assert.throws(() => access.beginWorkspaceCreation(other, "group"), /in-progress/);
+		access.failWorkspaceCreation(principal);
+		access.beginWorkspaceCreation(principal, "group");
+		t.mock.timers.tick(300000);
+		assert.equal(access.admitWorkspaceCreation(principal), false);
+		access.beginWorkspaceCreation(principal, "group");
+		t.mock.timers.tick(300000);
+		assert.equal(access.admitWorkspaceCreation(other, "group"), true);
+	});
+}
+
+test("concurrent path resolution cannot overwrite or roll back another group's assignment", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { access, owner } = await mutationFixture();
+	const reader = { userId: "reader", roles: ["member"] };
+	access.setDirectoryResolver({ groupsOf: id => [{ groupId: id }] });
+	const registry = access.workspaceRegistry();
+	const deleted = [];
+	registry.get = id => deleted.includes(id) ? undefined : { id };
+	registry.delete = async id => { deleted.push(id); };
+	const started = Promise.withResolvers(), finish = Promise.withResolvers();
+	let puts = 0;
+	access.workspaces.put = async (id, value) => {
+		puts++;
+		started.resolve();
+		await finish.promise;
+		access.workspaces.set(id, value);
+	};
+	assert.ok(access.admitWorkspaceCreation(owner, "owner"));
+	assert.ok(access.admitWorkspaceCreation(reader, "reader"));
+	const first = access.completeWorkspaceCreation(owner, "w", false);
+	await started.promise;
+	const conflict = assert.rejects(access.completeWorkspaceCreation(reader, "w", true), /workspace-group-conflict/);
+	finish.resolve();
+	await Promise.all([first, conflict]);
+	assert.equal(access.workspaces.get("w").groupId, "owner");
+	assert.equal(puts, 1);
+	assert.deepEqual(deleted, []);
+	access.workspaces.put = async () => { throw new Error("unavailable"); };
+	assert.ok(access.admitWorkspaceCreation(reader, "reader"));
+	await assert.rejects(access.completeWorkspaceCreation(reader, "new", true), /unavailable/);
+	assert.deepEqual(deleted, ["new"]);
+	assert.ok(access.admitWorkspaceCreation(owner, "owner"));
+	await assert.rejects(access.completeWorkspaceCreation(owner, "new", false), /workspace-not-found/);
+});
+
 test("workspace dispatch failure releases only the admitted request", async t => {
 	if (!await runtimeAvailable(t)) return;
 	const { Context } = await import("@deepseek-ai/cordis");
 	const { Readable } = await import("node:stream");
 	const { apply } = await import(PLUGIN);
 	const ctx = new Context();
-	let route, releases = 0, rejection;
+	let route, releases = 0, rejection, active, revoke;
+	const principal = { userId: "owner", roles: ["member"] };
 	ctx.provide("webServer", { register(r) { route = r; return () => {}; } });
 	ctx.provide("auth", {
-		resolveToken: async () => ({ userId: "owner" }), withPrincipal: (_, fn) => fn(),
-		onSessionsRevoked: () => () => {}, authorizeRpc: async () => rejection,
+		resolveToken: async () => principal, streamPrincipalReader: () => () => principal,
+		withPrincipal: (caller, fn) => { if (!rejection) active = caller; return fn(); },
+		onSessionsRevoked: () => () => {}, authorizeRpc: async () => {
+			if (revoke) ctx.connection.disposePeerFor("owner");
+			return rejection;
+		},
 	});
-	ctx.provide("sessionAccess", { failWorkspaceCreation() { releases++; } });
+	ctx.provide("authDirectory", {});
+	ctx.provide("typertGateway", { invoke() { throw new Error("registry offline"); } });
+	ctx.provide("sessionAccess", {
+		canCreateWorkspace: () => true,
+		currentWorkspaceCreation: () => ({ caller: active, state: "dispatching", scopeId: "group" }),
+		failWorkspaceCreation(caller) { if (caller === active) releases++; },
+	});
 	await ctx.plugin(apply, { trustedHosts: [] });
 	async function create() {
 		const req = Object.assign(Readable.from([Buffer.from("{}")]), {
@@ -923,9 +1236,9 @@ test("workspace dispatch failure releases only the admitted request", async t =>
 	assert.equal(await create(), 403);
 	assert.equal(releases, 0);
 	rejection = undefined;
-	assert.equal(await create(), 404);
+	assert.equal(await create(), 200); // Correlated native failure.
 	assert.equal(releases, 1);
-	ctx.auth.authorizeRpc = () => { ctx.connection.disposePeerFor("owner"); };
+	revoke = true;
 	assert.equal(await create(), 401);
 	assert.equal(releases, 2);
 });
@@ -943,7 +1256,13 @@ test("named create guard spans ledger commit and releases on gateway failure", a
 		resolveToken: async () => ({ userId: "owner" }), withPrincipal: (_, fn) => fn(),
 		onSessionsRevoked: () => () => {}, authorizeRpc: async () => undefined,
 	});
-	ctx.provide("sessionAccess", { async recordCreatedSession() { started.resolve(); await finish.promise; } });
+	ctx.auth.streamPrincipalReader = () => () => ({ userId: "owner" });
+	ctx.provide("authDirectory", {});
+	ctx.provide("sessionAccess", {
+		prepareCreation: () => Object.freeze({ ownerId: "owner", visibility: "personal-private" }),
+		async commitOwnership() { started.resolve(); await finish.promise; },
+		canWrite: () => true,
+	});
 	ctx.provide("typertGateway", { async invoke() {
 		if (++count === 2) throw new Error("creation failed");
 		return { sessionId: "shared-id" };

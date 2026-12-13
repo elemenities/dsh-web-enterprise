@@ -6,6 +6,8 @@ import { Context, symbols } from "@deepseek-ai/cordis";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { AuthService, currentPrincipal, withPrincipal } from "../lib/core/auth.js";
 import { apply } from "../lib/host/connection-enterprise.js";
+import { EnterpriseSessionAccessService } from "../lib/host/session-access.js";
+import { targets, invalidTargets } from "./unary-targets.mjs";
 
 const binary = "/api/session/uploadFileBinary";
 const markdown = "/api/session.markdown";
@@ -54,7 +56,7 @@ class Reply extends EventEmitter {
 	}
 }
 
-async function fixture(t, trustedHosts = []) {
+async function fixture(t, trustedHosts = [], sessionAccess) {
 	const ctx = new Context();
 	const owner = { userId: "owner", roles: ["member"] };
 	const accounts = new Map([["owner", owner], ["reader", { userId: "reader", roles: ["member"] }],
@@ -72,7 +74,7 @@ async function fixture(t, trustedHosts = []) {
 			authorizeRpc: (endpoint, args) => auth.authorizeRpc(endpoint, args),
 		},
 		authDirectory: { listGroupsOf: () => [] },
-		sessionAccess: { canWrite: (principal, id) => grants.get(id) === principal.userId },
+		sessionAccess: sessionAccess ?? { canWrite: (principal, id) => grants.get(id) === principal.userId },
 		typertGateway: { invoke(invocation) { calls.gateway.push(invocation); return receipt; } },
 	};
 	let route;
@@ -166,7 +168,8 @@ function noDispatch(calls) {
 
 const describe = "settings/describe", credentials = "credentials/describe", catalog = "models/catalog";
 const mutate = "settings/mutate", notice = "ui-settings-general", version = "2026-09-28.1";
-const reviewed = [describe, credentials, catalog, mutate];
+const displays = ["agentPresets/list", "permissionPresets/catalog", "llm/listProviders", "llm/listConfigurableProviders", "web/listProviders"];
+const reviewed = [describe, credentials, catalog, mutate, ...displays];
 const noticeOp = { op: "set", path: ["welcomeNoticeVersion"], value: version };
 const noticeArgs = { ns: notice, ops: [noticeOp], expectedRevision: 7 };
 const settingsWire = (method, args) => ({ type: "client-request", rpcId: "m9", method, payload: { args } });
@@ -184,10 +187,25 @@ const referenceFamilies = Object.entries({
 	sessionReferenceResolver: ["candidates"],
 	fileReferences: ["list"],
 });
-const hostFamilies = [...pluginFamilies, ...referenceFamilies];
-const hostRpcs = hostFamilies.flatMap(([ns, methods]) => methods.map(method => `${ns}/${method}`));
+const boundRefusals = ["workspace/archiveAllSessions", "workspace/initializeDefault", "agentPresets/read",
+	"deviceHub/list", "deviceHub/requestLogout", "llm/discoverModels"];
+const hostFamilies = [...pluginFamilies, ...referenceFamilies, ...Object.entries({
+	officeKit: ["generation", "render"],
+	subagents: ["prompt", "interruptByUser", "selectModelByUser"],
+	job: ["list", "kill"],
+	dynamicCordisRunner: ["stopFromPanel", "undefineFromPanel", "getClientCode", "reportClientGuardFailure",
+		"reportRenderFailure", "resolveInspectQuery", "runHostHalf", "settleUserRun", "resolveRequestRun", "invoke", "syncInspectManifest"],
+	deepseekChatImport: ["limits"],
+	schedule: ["catalog", "history", "create", "edit", "run", "deleteInactive", "deliveryLimits", "list", "view"],
+	account: ["getState", "getProfile", "getBalance", "hasRunningAccountTasks", "startSignIn", "cancelSignIn", "signOut",
+		"getNotifications", "getNotificationContent", "reportNotificationEvent"],
+	connectorAccounts: ["start", "cancel"],
+	mcpManager: ["probe", "restart"],
+})];
+const hostRpcs = [...boundRefusals, ...hostFamilies.flatMap(([ns, methods]) => methods.map(method => `${ns}/${method}`))];
 const referenceRpcs = referenceFamilies.map(([ns, [method]]) => `${ns}/${method}`);
-const hostSiblings = hostFamilies.map(([ns, [method]]) => `${ns}Other/${method}`);
+const hostSiblings = [...hostFamilies.map(([ns, [method]]) => `${ns}Other/${method}`), ...boundRefusals.map(id => `${id}Other`),
+	"deviceHub/reportBrowserDetails", "deviceHub/reportRecognition"];
 
 test("host endpoints refuse every web account before Fetch, RPC policy or interceptors", async t => {
 	const f = await fixture(t, [trustedHost]);
@@ -206,7 +224,7 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 	];
 	const blocked = (response, verb) => refused(response, 403, verb);
 	const verbs = ["GET", "HEAD", "POST"];
-	for (const endpoint of ["settings/update", "credentials/set", "models/initializeDefaultModel", ...reviewed]) {
+	for (const endpoint of ["settings/update", "credentials/set", "models/initializeDefaultModel", ...reviewed, ...boundRefusals]) {
 		f.register(`/api/${endpoint}`, verbs);
 	}
 	const sharedCarriers = ["/api", "/other"].map(channel => {
@@ -424,7 +442,7 @@ async function settingsFixture(t) {
 	}
 	t.after(() => {
 		noRouting(f.calls);
-		for (const call of f.calls.gateway) assert.ok([describe, credentials, catalog].includes(`${call.namespace}/${call.method}`),
+		for (const call of f.calls.gateway) assert.ok([describe, credentials, catalog, ...displays].includes(`${call.namespace}/${call.method}`),
 			"configuration writes must never reach the gateway");
 	});
 	return { ...f, native, hooks, post };
@@ -473,6 +491,48 @@ test("mounted discovery projects native reads under the live login, not Fetch, b
 	await settingsSuccess(await f.post(catalog, {}, { peer: undefined }), models);
 	assert.equal(f.calls.gateway.at(-1).peer, f.peer);
 });
+
+test("display catalogs strip deployment fields, preserve order and reject an entire malformed list", async t => {
+	const f = await settingsFixture(t);
+	const leak = { description: "secret", nativeAuth: "secret", url: "secret", path: "secret", envKey: "secret" };
+	const option = { value: "local", name: "Local" };
+	const provider = { id: "b", name: "Beta" };
+	const configurable = { provider: "b", displayName: "Beta", settingsNs: "b", settingsPath: ["provider", "b"], declared: false };
+	const cases = [
+		["agentPresets/list", rows => ({ presets: rows }), { ...provider, order: 0, isDefault: false, broken: "secret" },
+			{ ...provider, order: 0, isDefault: false, broken: "Preset unavailable." }, { id: "a", isDefault: true }, { isDefault: 1 }],
+		["permissionPresets/catalog", rows => ({ options: rows, defaultOptions: rows, defaultPreset: "local" }),
+			option, option, { value: "other", name: "Other" }, { name: null }],
+		["llm/listProviders", rows => rows, provider, provider, { id: "a", name: "Alpha" }, { name: 7 }],
+		["llm/listConfigurableProviders", rows => rows, configurable, configurable,
+			{ provider: "a", displayName: "Alpha", settingsNs: "a", settingsPath: [] }, { settingsPath: ["x", 1] }],
+		["web/listProviders", rows => ({ search: rows, fetch: rows }), { id: "b", title: "Beta" }, { id: "b", title: "Beta" },
+			{ id: "a" }, { title: false }],
+	];
+	for (const [method, wrap, row, expected, second, invalid] of cases) {
+		await refused(await f.post(method, { agentId: "shared" }), 403);
+		f.native[method] = wrap([{ ...row, ...leak }, second]);
+		if (!Array.isArray(f.native[method])) Object.assign(f.native[method], leak);
+		await settingsSuccess(await f.post(method), wrap([expected, second]));
+		f.native[method] = wrap([]);
+		await settingsSuccess(await f.post(method, {}, { user: "admin" }), wrap([]));
+		f.native[method] = wrap([row, { ...row, ...invalid }]);
+		await refused(await f.post(method), 503);
+		f.hooks.failure = new RemoteError("gateway/internal", "secret", {});
+		await refused(await f.post(method), 503);
+		f.hooks.failure = undefined;
+	}
+});
+
+for (const endpoint of displays) {
+	test(`${endpoint}: display data requires the current login and provider at delivery`, async t => {
+		for (const replace of [false, true]) {
+			const f = await settingsFixture(t);
+			await refused(await pauseSettings(f, endpoint, "native", () =>
+				replace ? f.replace("typertGateway") : f.accounts.delete("owner")), replace ? 503 : 401);
+		}
+	});
+}
 
 test("configuration requests require the current admitted Peer and a usable gateway before policy", async t => {
 	const f = await settingsFixture(t);
@@ -985,10 +1045,231 @@ const mutations = {
 };
 const ownerDenial = { code: "not-session-owner", message: "Only the Session creator may modify this Session." };
 
+function liveAccess() {
+	const ctx = new Context();
+	const members = new Set(["owner", "reader"]);
+	const groups = [{ groupId: "group", ownerId: "owner" }];
+	const access = new EnterpriseSessionAccessService(ctx, { personalWorkspaceRoot: "/tmp" });
+	access.setDirectoryResolver({ groupsOf: id => members.has(id) ? groups : [], allGroups: () => groups });
+	access.workspaces = new Map([["w", { kind: "group", groupId: "group" }], ["personal", { kind: "personal", ownerId: "owner" }],
+		["other", { kind: "group", groupId: "group" }], ["hidden", { kind: "personal", ownerId: "outsider" }]]);
+	const shared = { ownerId: "owner", visibility: "group-shared", groupId: "group" };
+	access.sessions = new Map([["shared", shared], ["anchor", { ...shared, ownerId: "reader" }],
+		["mine", { visibility: "personal-private", ownerId: "owner" }], ["foreign", { visibility: "personal-private", ownerId: "reader" }]]);
+	access.sessions.put = async (id, row) => { access.sessions.set(id, row); };
+	ctx.provide("workspaceRegistry", { get: id => id === "w" ? { sessionIds: ["shared", "anchor", "foreign"] }
+		: id === "personal" ? { sessionIds: ["mine"] } : undefined });
+	return { access, members };
+}
+
+const workspaceRow = { workspaceId: "w", sessionIds: ["anchor", "foreign", "shared"], title: "Group", path: "/group", createdAt: "time", updatedAt: "time" };
+
+function boundPost(f, endpoint, args, user = "owner") {
+	return f.mounted(`/api/${endpoint}`, "POST", {
+		body: JSON.stringify({ ...settingsWire("other/claim", args), agentId: "foreign", sessionId: "foreign" }),
+		headers: { cookie: `dsh_session=${user}` }, peer: f.admit(user),
+	});
+}
+
+test("mounted unary targets bind the original Peer, recheck after policy and filter every workspace result", async t => {
+	const { access, members } = liveAccess();
+	const f = await fixture(t, [], access);
+	f.accounts.set("outsider", { userId: "outsider", roles: [] });
+	f.watchRoutes();
+	let change;
+	f.auth.registerPolicy(async (_, args) => { await Promise.resolve(); change?.(args); });
+	f.providers.typertGateway.invoke = call => {
+		f.calls.gateway.push(call);
+		if (call.namespace !== "workspace") return;
+		if (call.method === "insertSessionBefore") {
+			return { workspace: { ...workspaceRow, workspaceId: call.args.request.workspaceId, secret: "discard" } };
+		}
+		const key = /pin/i.test(call.method) ? "pinnedSessionIds" : "archivedSessionIds";
+		return { [key]: ["foreign", "anchor", "shared"], secret: "discard" };
+	};
+	for (const [endpoint, build, read] of targets) {
+		const path = `/api/${endpoint}`;
+		f.register(path, ["GET", "POST"]);
+		const valid = build("shared");
+		const body = JSON.stringify(settingsWire(endpoint, valid));
+		for (const send of [f.direct, f.mounted]) {
+			for (const verb of ["GET", "HEAD"]) await refused(await send(path, verb), 403, verb);
+			await refused(await send(path + "?sessionId=shared", "POST", { body }), 403);
+		}
+		await refused(await f.direct(path, "POST", { body }), 403);
+		const denial = read ? "session-not-readable" : "not-session-owner";
+		const reject = async (args, user) => {
+			await refused(await boundPost(f, endpoint, args, user), 403, "POST", denial);
+			assert.equal(f.calls.gateway.length, 0, endpoint);
+		};
+		for (const args of invalidTargets(build)) await reject(args);
+		await reject(valid, "outsider");
+		for (const user of ["reader", "admin"]) {
+			await reject(build("mine"), user);
+			if (!read) await reject(valid, user);
+		}
+		change = args => Object.assign(args, build("mine"));
+		await reject(valid);
+		change = () => members.delete("owner");
+		await reject(valid);
+		members.add("owner");
+		change = undefined;
+		for (const user of read ? ["reader", "admin", "owner"] : ["owner"]) {
+			const response = await boundPost(f, endpoint, valid, user);
+			const key = /pin/i.test(endpoint) ? "pinnedSessionIds" : "archivedSessionIds";
+			const value = endpoint === "workspace/insertSessionBefore" ? { workspace: { ...workspaceRow, sessionIds: ["anchor", "shared"] } }
+				: endpoint.startsWith("workspace/") ? { [key]: ["anchor", "shared"] } : undefined;
+			await settingsResult(response, value ? { ok: true, value } : { ok: true });
+			const call = f.calls.gateway.shift();
+			assert.equal(`${call.namespace}/${call.method}`, endpoint);
+			assert.deepEqual(call.args, valid);
+			assert.equal(call.peer, f.admit(user));
+			assert.ok(Object.isFrozen(call.args) && Object.isFrozen(call.args.request));
+		}
+	}
+	noRouting(f.calls);
+});
+
+test("workspace moves require a readable in-row anchor, and ordering removes hidden IDs even on assignment", async t => {
+	const { access } = liveAccess();
+	const f = await fixture(t, [], access);
+	const post = (verb, request) => boundPost(f, `workspace/${verb}`, { request });
+	const valid = { workspaceId: "w", sessionId: "shared", beforeSessionId: "anchor" };
+	for (const change of [{ workspaceId: "other" }, { beforeSessionId: "mine" }, { beforeSessionId: "foreign" }, { beforeSessionId: "" }]) {
+		await refused(await post("insertSessionBefore", { ...valid, ...change }), 403, "POST", "not-session-owner");
+	}
+	for (const request of [{ workspaceId: "w", beforeWorkspaceId: "hidden" }, { workspaceId: "personal" }, {}]) {
+		await refused(await post("insertBefore", request), 403, "POST", "workspace-read-only");
+	}
+	const dispose = f.auth.registerPolicy((_, args) => { args.request.beforeSessionId = undefined; });
+	await refused(await post("insertSessionBefore", valid), 403, "POST", "not-session-owner");
+	dispose();
+	assert.equal(f.calls.gateway.length, 0);
+	let value = { workspaceIds: ["other", "hidden", "w", "personal"] };
+	f.providers.typertGateway.invoke = () => value;
+	await settingsSuccess(await post("insertBefore", { workspaceId: "w", beforeWorkspaceId: "other" }), { workspaceIds: ["other", "w", "personal"] });
+	value = { workspace: workspaceRow, created: false };
+	const projected = { workspace: { ...workspaceRow, sessionIds: ["anchor", "shared"] } };
+	await settingsSuccess(await post("rename", { workspaceId: "w", title: "Group" }), projected);
+	f.auth.registerPolicy((method, _, caller) => {
+		if (method === "workspace/create") assert.ok(access.admitWorkspaceCreation(caller, "group"));
+	});
+	await settingsSuccess(await post("create", { path: "/group" }), { ...projected, created: false });
+	value = { workspaceIds: ["w", 1] };
+	await refused(await post("insertBefore", { workspaceId: "w" }), 503);
+	value = { workspace: { ...workspaceRow, sessionIds: [null] } };
+	await refused(await post("rename", { workspaceId: "w" }), 503);
+	f.providers.typertGateway.invoke = () => { access.workspaces.delete("w"); return { deleted: true }; };
+	await settingsSuccess(await post("delete", { workspaceId: "w" }), { deleted: true });
+});
+
+test("read authorization covers delayed successes, errors and gateway replacement", async t => {
+	for (const failure of ["read loss", "lost error", "gateway"]) {
+		const { access, members } = liveAccess();
+		const f = await fixture(t, [], access);
+		const barrier = gate();
+		if (failure === "gateway") f.auth.registerPolicy(barrier.pause);
+		f.providers.typertGateway.invoke = async call => {
+			f.calls.gateway.push(call);
+			await barrier.pause();
+			if (failure === "lost error") throw new Error("secret");
+			return receipt;
+		};
+		const pending = boundPost(f, "goals/get", { agentId: "shared" }, "reader");
+		await barrier.started;
+		if (failure === "gateway") await f.replace("typertGateway");
+		else members.delete("reader");
+		barrier.release();
+		if (failure === "gateway") await refused(await pending, 503);
+		else await refused(await pending, 403, "POST", "session-not-readable");
+		assert.equal(f.calls.gateway.length, failure === "gateway" ? 0 : 1);
+	}
+});
+
+for (const verb of ["create", "fork"]) {
+	const request = verb === "create" ? { workspaceId: "w", sessionId: "requested" } : { sessionId: "shared", atSeq: 1 };
+	const post = f => f.mounted(`/api/session/${verb}`, "POST", { body: JSON.stringify(settingsWire(`session/${verb}`, { request })) });
+	for (const phase of ["policy", "gateway", "ledger"]) {
+		for (const loss of ["membership", "login"]) {
+			test(`session/${verb}: ${loss} lost at ${phase} cannot expose or orphan a native success`, async t => {
+				const { access, members } = liveAccess();
+				const f = await fixture(t, [], access), barrier = gate();
+				if (phase === "policy") f.auth.registerPolicy(barrier.pause);
+				f.providers.typertGateway.invoke = async invocation => {
+					f.calls.gateway.push(invocation);
+					if (phase === "gateway") await barrier.pause();
+					return { sessionId: "actual" };
+				};
+				const put = access.sessions.put;
+				access.sessions.put = async (id, row) => {
+					if (phase === "ledger") await barrier.pause();
+					await put(id, row);
+				};
+				const pending = post(f);
+				try {
+					assert.equal(await Promise.race([barrier.started, pending]), undefined);
+					if (loss === "membership") members.delete("owner");
+					else f.connection.disposePeerFor("owner");
+				} finally { barrier.release(); }
+				const status = loss === "membership" ? 403 : 401;
+				await refused(await pending, status, "POST", status === 403 ? "not-session-owner" : "unauthenticated");
+				assert.equal(access.sessions.has("requested"), false);
+				if (phase === "policy") {
+					assert.equal(f.calls.gateway.length, 0);
+					assert.equal(access.sessions.has("actual"), false);
+					return;
+				}
+				assert.equal(f.calls.gateway.length, 1);
+				assert.deepEqual(access.shareView("actual"), { sessionId: "actual", ownerId: "owner", groupId: "group", visibility: "group-shared", writable: false });
+				assert.equal(access.canRead(f.accounts.get("reader"), "actual"), true);
+				assert.equal(access.canWrite(f.accounts.get("owner"), "actual"), loss !== "membership");
+				members.add("owner");
+				assert.equal(access.canWrite(f.accounts.get("owner"), "actual"), true);
+			});
+		}
+	}
+	test(`session/${verb}: attribution fails closed for invalid IDs, conflicting rows, storage failure and provider replacement`, async t => {
+		const { access } = liveAccess();
+		const f = await fixture(t, [], access);
+		let value;
+		f.providers.typertGateway.invoke = async () => value;
+		for (const sessionId of [undefined, "", " ", 1, "foreign", ...verb === "fork" ? ["shared"] : []]) {
+			value = { sessionId };
+			await refused(await post(f), 503);
+		}
+		assert.equal(access.sessions.get("foreign").ownerId, "reader");
+		const put = access.sessions.put;
+		value = { sessionId: "actual" };
+		access.sessions.put = async () => { throw new Error("secret store error"); };
+		await refused(await post(f), 503);
+		assert.equal(access.sessions.has("actual"), false);
+		access.sessions.put = put;
+		await settingsSuccess(await post(f), value);
+		assert.equal(access.sessions.has("requested"), false);
+		assert.equal(access.canWrite(f.accounts.get("owner"), "actual"), true);
+		f.providers.typertGateway.invoke = async () => {
+			await f.replace("sessionAccess");
+			return { sessionId: "orphan" };
+		};
+		await refused(await post(f), 503);
+		assert.equal(access.sessions.has("orphan"), false);
+	});
+}
+
 async function mutationFixture(t) {
 	const f = await fixture(t);
 	const forks = [];
-	f.providers.sessionAccess.recordFork = (principal, source, child) => forks.push([principal.userId, source, child]);
+	const sources = new WeakMap();
+	f.providers.sessionAccess.prepareFork = (principal, source) => {
+		if (!f.providers.sessionAccess.canWrite(principal, source)) return;
+		const ticket = Object.freeze({ ownerId: principal.userId, visibility: "personal-private" });
+		sources.set(ticket, source);
+		return ticket;
+	};
+	f.providers.sessionAccess.commitOwnership = async (ticket, child) => {
+		forks.push([ticket.ownerId, sources.get(ticket), child]);
+		f.grants.set(child, ticket.ownerId);
+	};
 	f.providers.typertGateway.invoke = invocation => {
 		f.calls.gateway.push(invocation);
 		return mutations[invocation.method][1];

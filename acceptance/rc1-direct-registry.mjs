@@ -41,7 +41,7 @@ function compareRoute(route, kind, path, row) {
 }
 
 const tables = [['exact', 'exact'], ['prefixes', 'prefix'], ['upgrades', 'upgrade']];
-const listeners = [['webserver/request', 0], ['webserver/authorize', 1], ['webserver/upgrade', 1]];
+const listeners = ['webserver/request', 'webserver/authorize', 'webserver/upgrade'];
 
 function scope(ctx, isolate) {
   const label = field(field(ctx, isolate, true), 'webServer', true);
@@ -55,7 +55,7 @@ function matchListeners(server, events, isolate) {
   const hooks = field(events, '_hooks');
   if (typeof isolate !== 'symbol' || Object.getPrototypeOf(hooks) !== null) return false;
   const label = scope(field(server, 'ctx'), isolate);
-  for (const [name, expected] of listeners) {
+  for (const name of listeners) {
     const bucket = field(hooks, name);
     let count = 0;
     if (bucket !== absent) {
@@ -68,10 +68,12 @@ function matchListeners(server, events, isolate) {
         const removed = field(hook, 'removed');
         if (!ctx || typeof ctx !== 'object' || typeof field(hook, 'callback') !== 'function'
           || (global !== absent && typeof global !== 'boolean') || (removed !== absent && removed !== false)) return false;
+        // A global pre-admission middleware cannot stand in for the scoped static header hook.
+        if (name === 'webserver/request' && global === true) return false;
         if (global === true || scope(ctx, isolate) === label) count++;
       }
     }
-    if (count !== expected) return false;
+    if (count !== 1) return false;
   }
   return true;
 }

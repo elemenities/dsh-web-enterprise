@@ -4,12 +4,13 @@ import { mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { chromium } from 'playwright'
+import { checkLogout, privateNoStore } from './rc1-direct.mjs'
 import { createDirectBrowser } from './rc1-direct-browser.mjs'
 import { checkNoticeResult, noticeArgs, noticeNamespace } from './rc1-fetch.mjs'
 import { cardSample, pluginMethods } from './rc1-plugin-cases.mjs'
 import { captureNames } from './rc1-release-gate.mjs'
 import { browserMinimums, roleCases, unaryCases } from './rc1-unary-cases.mjs'
-import { auditPost, checkBrowserMinimums, validateCases } from './rc1-unary.mjs'
+import { auditPost, createBrowserEvidence, rpcValue, validateCases } from './rc1-unary.mjs'
 
 const button = (root, name) => root.getByRole('button', { name, exact: true })
 const dialog = (page, name) => page.getByRole('dialog', { name, exact: true })
@@ -25,11 +26,14 @@ const referenceChip = page => page.locator('[data-composer-chip="reference"]')
 const plugins = /^(插件|Plugins)$/
 const globalPanels = page => page.getByRole('navigation', { name: /^(全局面板|Global panels)$/ })
 const pageTimeout = 6000
+const modelCatalogs = ['llm/listProviders', 'llm/listConfigurableProviders']
+const legacyPermissions = ['session.read.shared', 'session.read.all']
+const isMux = socket => new URL(socket.url()).pathname === '/api/remote.mux'
 
 function directResponse(response, mime) {
   const headers = response.headers()
   return response.status() === 200 && !response.request().redirectedFrom() && !Object.hasOwn(headers, 'location')
-    && headers['content-type']?.split(';', 1)[0].trim().toLowerCase() === mime
+    && privateNoStore(headers['cache-control']) && headers['content-type']?.split(';', 1)[0].trim().toLowerCase() === mime
 }
 
 // Enroll at request start: a late response from an earlier document cannot
@@ -42,8 +46,12 @@ function observeDirect(page, origin, role, username, fail) {
   const session = `${origin}/api/auth/session`
   const bootOperation = role === 'new member' ? 'settings/describe' : `${access}workspaceCreationScopes`
   const operation = `${origin}/api/${bootOperation}`
+  const sessionAccess = `${origin}/api/${access}sessionAccess`
   let current
 
+  page.on('framenavigated', frame => {
+    if (current?.results.has(root) && frame === page.mainFrame() && frame.url() === root) current.committed = true
+  })
   page.on('request', request => {
     const stage = current
     if (!stage) return
@@ -55,16 +63,16 @@ function observeDirect(page, origin, role, username, fail) {
         if (url !== logout || request.method() !== 'POST') return
       } else if (url === login && request.method() === 'POST') {
         if (kind !== 'login' || results.has(root)) return
-      } else if (url === operation && request.method() === 'POST') {
+      } else if ((url === operation || url === sessionAccess) && request.method() === 'POST') {
         // A prior document's outstanding settings or scope request cannot satisfy observe().
-        if (results.has(root)) stage.requests.add(request)
+        if (stage.committed) stage.requests.add(request)
         return
       } else {
         if (request.method() !== 'GET') return
         if (url === root && request.isNavigationRequest()) {
           if (results.has(root)) return fail()
         } else {
-          if (!results.has(root)) return
+          if (!results.has(root) || (url === session && !stage.committed)) return
           if (url !== session) {
             if (request.resourceType() !== 'script') return
             if (!url.startsWith(`${root}plugins/`) && !/^\/assets\/.*\.js$/.test(new URL(url).pathname)) return
@@ -91,12 +99,14 @@ function observeDirect(page, origin, role, username, fail) {
     try {
       if (!stage.requests.has(response.request())) return
       const url = response.url()
-      if (url === operation) return // The unary waiter owns this response.
+      if (url === operation || url === sessionAccess) return // The unary waiter owns this response.
       const mime = url === root ? 'text/html' : url === login || url === session ? 'application/json' : 'text/javascript'
       const valid = directResponse(response, mime)
       if (url !== session || !valid) return capture(stage, url, valid)
+      const digest = response.headers()['x-dsh-audit-scopes']
       stage.session = response.json()
-        .then(body => body?.authenticated === true && body.principal?.username === username)
+        .then(body => body?.authenticated === true && body.principal?.username === username
+          && (role === 'admin' ? /^[0-9a-f]{64}$/.test(digest) : digest === undefined))
         .catch(() => false)
         .then(ok => capture(stage, url, ok))
     } catch {
@@ -107,7 +117,7 @@ function observeDirect(page, origin, role, username, fail) {
   return {
     begin(kind) {
       const token = proof.begin(kind)
-      current = { kind, requests: new WeakSet(), results: new Map() }
+      current = { kind, committed: false, requests: new WeakSet(), results: new Map() }
       return token
     },
     enrolled: response => current?.requests.has(response.request()) === true,
@@ -160,7 +170,9 @@ async function checkBootModules(page) {
   for (const name of ['sidebar', 'chat', 'entry-customization', 'input-trigger', 'commands']) {
     assert.ok(modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `missing ${name}`)
   }
-  for (const name of ['open-in-app', 'plugin-manager', 'action-cards', 'creation-recommendations', 'plugin-recommendations', 'reference']) {
+  assert.ok(!modules.includes('@deepseek-ai/dsh-cordis-client-runner'))
+  for (const name of ['open-in-app', 'plugin-manager', 'action-cards', 'creation-recommendations', 'plugin-recommendations',
+    'reference', 'schedule', 'account-notifications', 'cordis']) {
     assert.ok(!modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `unexpected ${name}`)
   }
   return { dist, plugin }
@@ -168,23 +180,22 @@ async function checkBootModules(page) {
 
 // Observe the application's unary calls, including void results. Never record the envelopes.
 async function observe(page, method, action, enrolled) {
-  const [response] = await Promise.all([
-    page.waitForResponse(res => new URL(res.url()).pathname === `/api/${method}` && res.request().method() === 'POST'
-      && (!enrolled || enrolled(res))),
-    action(),
-  ])
-  return rpcValue(response, method)
-}
-
-async function rpcValue(response, method) {
-  assert.equal(response.status(), 200)
-  const request = response.request().postDataJSON()
-  const body = await response.json()
-  assert.equal(request.method, method)
-  assert.ok(request.type === 'client-request' && body.type === 'server-response')
-  assert.ok(typeof request.rpcId === 'string' && request.rpcId && request.rpcId === body.rpcId)
-  assert.equal(body.result.ok, true)
-  return body.result.value
+  const requests = new WeakSet()
+  const start = request => {
+    if (request.frame() === page.mainFrame() && request.method() === 'POST'
+      && new URL(request.url()).pathname === `/api/${method}`) requests.add(request)
+  }
+  page.on('request', start)
+  try {
+    const [value] = await Promise.all([
+      page.waitForResponse(response => requests.has(response.request()) && (!enrolled || enrolled(response)))
+        .then(response => rpcValue(response, new URL(page.url()).origin, method)),
+      action(),
+    ])
+    return value
+  } finally {
+    page.off('request', start)
+  }
 }
 
 async function installOnboardingHandlers(page) {
@@ -210,14 +221,33 @@ async function openSettings(page) {
   return panel
 }
 
-async function checkBatch(request) {
+async function checkModelCatalog(request, origin, method) {
+  assert.deepEqual(request.postDataJSON().payload.args, {})
+  const response = await request.response()
+  assert.ok(privateNoStore(response.headers()['cache-control']))
+  const rows = await rpcValue(response, origin, method)
+  assert.ok(Array.isArray(rows))
+  for (const row of rows) {
+    if (method === 'llm/listProviders') {
+      assert.deepEqual(Object.keys(row).sort(), ['id', 'name'])
+      assert.ok(typeof row.id === 'string' && typeof row.name === 'string')
+    } else {
+      assert.ok(Object.keys(row).every(key => ['provider', 'displayName', 'settingsNs', 'settingsPath', 'declared'].includes(key)))
+      assert.ok(['provider', 'displayName', 'settingsNs'].every(key => typeof row[key] === 'string'))
+      assert.ok(Array.isArray(row.settingsPath) && row.settingsPath.every(segment => typeof segment === 'string'))
+      assert.ok(!Object.hasOwn(row, 'declared') || typeof row.declared === 'boolean')
+    }
+  }
+}
+
+async function checkBatch(request, origin) {
   const args = request.postDataJSON().payload.args
   assert.ok(isDeepStrictEqual(Object.keys(args), ['refs']))
   const { refs } = args
   assert.ok(Array.isArray(refs) && refs.length > 0 && refs.length <= 64 && refs.every(ref => typeof ref === 'string'))
   const response = await request.response()
   assert.equal(response.headers()['cache-control'], 'private, no-store')
-  const value = await rpcValue(response, 'credentials/describe')
+  const value = await rpcValue(response, origin, 'credentials/describe')
   assert.ok(Object.keys(value).length === refs.length && refs.every(ref => {
     const info = value[ref]
     return typeof info?.configured === 'boolean' && info.writable === false && Object.keys(info).length === 2
@@ -233,7 +263,7 @@ async function checkModels(panel, audit) {
   await addProvider.waitFor()
   assert.ok(await addProvider.isDisabled())
   // The store can preload during onboarding, and becomes ready even on a failed credential read.
-  assert.ok(audit.batches.length > 0)
+  assert.ok(audit.catalogs.has('credentials/describe') && modelCatalogs.every(method => audit.catalogs.has(method)))
   await Promise.all(audit.batches)
   // The unconfigured provider opens its setup card even in read-only mode.
   // Dismiss it through the UI before taking evidence or switching sections.
@@ -260,7 +290,8 @@ async function selectEnterprise(panel, account, admin) {
 }
 
 async function createMember(page, panel) {
-  await button(panel, '管理后台').click()
+  const permissions = await observe(page, 'authAdmin/permissions', () => button(panel, '管理后台').click())
+  assert.ok(legacyPermissions.every(permission => permissions.includes(permission)))
   await button(panel, '添加用户').click()
   const username = 'rc1-browser-member'
   const displayName = 'Browser Member'
@@ -276,25 +307,189 @@ async function createMember(page, panel) {
   return { username, password }
 }
 
+async function checkRoleEditor(page, panel, role) {
+  const tabs = panel.getByRole('navigation', { name: '管理后台导航' })
+  await button(tabs, /^角色/).click()
+  const edit = button(panel, `编辑 ${role.label}`)
+  await edit.waitFor()
+  await panel.getByText('群组会话按成员身份开放，管理员只读。').first().waitFor()
+  const row = panel.getByRole('row').filter({ hasText: role.label })
+  await row.getByText('group.create', { exact: true }).waitFor()
+  await edit.click()
+  const field = panel.getByLabel('角色名称')
+  const permission = panel.getByRole('checkbox', { name: 'group.create', exact: true })
+  await permission.waitFor()
+  assert.ok(await permission.isChecked())
+  for (const name of legacyPermissions) {
+    assert.equal(await panel.getByText(name, { exact: true }).count(), 0)
+    assert.equal(await panel.getByRole('checkbox', { name, exact: true }).count(), 0)
+  }
+  const label = `${role.label} Edited`
+  await field.fill(label)
+  const roles = await observe(page, 'authAdmin/roles', async () => {
+    const changed = await observe(page, 'authAdmin/updateRole', () => button(panel, '保存更改').click())
+    assert.deepEqual(changed, { ...role, label })
+  })
+  assert.deepEqual(roles.find(item => item.roleId === role.roleId), { ...role, label })
+  await button(panel, `编辑 ${label}`).waitFor()
+}
+
 async function loginFields(page, account) {
   await page.locator('#username').fill(account.username)
   await page.locator('#password').fill(account.password)
 }
 
+async function checkNativeLogin(context, origin) {
+  const guest = await context.newPage()
+  try {
+    const url = `${origin}/login`
+    await guest.route(url, async route => {
+      const response = await route.fetch({ maxRedirects: 0 })
+      try {
+        await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': "script-src 'none'" } })
+      } finally {
+        await response.dispose()
+      }
+    }, { times: 1 })
+    const login = await guest.goto(url)
+    assert.ok(directResponse(login, 'text/html'))
+    assert.equal(login.headers()['content-security-policy'], "script-src 'none'")
+    await loginFields(guest, { username: 'native-form', password: 'native-form' })
+    const [response] = await Promise.all([
+      guest.waitForResponse(res => res.request().isNavigationRequest()),
+      guest.locator('#submit').click(),
+    ])
+    assert.equal(response.status(), 405)
+    const request = response.request()
+    assert.ok(request.method() === 'POST' && request.url() === url && !request.redirectedFrom() && !request.redirectedTo())
+    const headers = response.headers()
+    assert.ok(headers.allow === 'GET, HEAD' && !Object.hasOwn(headers, 'location') && privateNoStore(headers['cache-control']))
+    assert.ok(!(await context.cookies(origin)).some(cookie => cookie.name === 'dsh_session'))
+  } finally {
+    await guest.close()
+  }
+}
+
+async function sessionCookie(page, origin) {
+  const cookie = (await page.context().cookies(origin)).find(cookie => cookie.name === 'dsh_session')
+  assert.ok(cookie?.httpOnly && cookie.value)
+  return cookie.value
+}
+
+async function checkAuthRecovery(page, panel, origin, account, audit) {
+  const cookie = await sessionCookie(page, origin)
+  const document = await page.evaluateHandle(() => window.document)
+  const unchanged = async () => {
+    assert.ok(page.url() === `${origin}/` && await document.evaluate(node => node === window.document))
+    assert.ok(await sessionCookie(page, origin) === cookie)
+  }
+  const session = `${origin}/api/auth/session`
+  const logout = `${origin}/api/auth/logout`
+  const retry = button(panel, '无法确认登录状态，点击重试')
+  const leave = button(panel, '退出登录')
+  const failures = [
+    route => route.abort(),
+    route => route.fulfill({ status: 503, json: { code: 'unavailable' } }),
+    route => route.fulfill({ status: 200, contentType: 'application/json', body: '{' }),
+    route => route.fulfill({ status: 200, json: { authenticated: false, unexpected: true } }),
+  ]
+  try {
+    for (const fail of failures) {
+      await page.route(session, fail, { times: 1 })
+      await button(panel, '企业管理').click()
+      await retry.waitFor()
+      assert.equal(await leave.count(), 0)
+      assert.equal(await button(panel, '管理后台').count(), 0)
+      await unchanged()
+      const [response] = await Promise.all([
+        page.waitForResponse(res => res.url() === session && res.request().method() === 'GET'),
+        retry.click(),
+      ])
+      assert.ok(directResponse(response, 'application/json'))
+      const body = await response.json()
+      assert.ok(body.authenticated === true && body.principal.username === account.username)
+      await panel.getByText(`@${account.username}`, { exact: true }).waitFor()
+      await leave.waitFor()
+      await unchanged()
+      if (fail !== failures.at(-1)) await button(panel, /^(模型|Models)$/).click()
+    }
+    await selectEnterprise(panel, account, false)
+    for (const fail of failures) {
+      try {
+        await page.route(logout, fail, { times: 1 })
+        await Promise.all([
+          page.waitForRequest(request => request.url() === logout && request.method() === 'POST'),
+          leave.click(),
+        ])
+        await panel.getByRole('alert').filter({ hasText: '退出登录失败，请重试。' }).waitFor()
+        assert.ok(await leave.isEnabled())
+        await unchanged()
+      } finally {
+        audit.signingOut = false
+      }
+    }
+  } finally {
+    await document.dispose()
+  }
+}
+
+async function withLogoutPeer(page, origin, account, fail, action) {
+  const peer = await page.context().newPage()
+  let documents = 0
+  peer.on('request', request => {
+    if (request.isNavigationRequest() && request.frame() === peer.mainFrame() && request.url() === `${origin}/`) documents++
+  })
+  const direct = observeDirect(peer, origin, 'outsider-peer', account.username, fail)
+  try {
+    assert.ok(await page.evaluate(() => typeof BroadcastChannel === 'function'))
+    const stage = direct.begin('reload')
+    const scopes = await observe(peer, `${access}workspaceCreationScopes`, () => peer.goto(`${origin}/`), direct.enrolled)
+    assert.deepEqual(scopes, [])
+    await peer.locator(`div[title][aria-label$=" 成员"]`).getByText(account.username, { exact: true }).waitFor()
+    assert.ok(await peer.evaluate(() => typeof BroadcastChannel === 'function'))
+    await direct.end(stage, await checkBootModules(peer))
+    const [login] = await Promise.all([
+      peer.waitForResponse(res => res.url() === `${origin}/login` && res.request().isNavigationRequest()),
+      action(),
+    ])
+    assert.ok(directResponse(login, 'text/html'))
+    await peer.waitForURL(`${origin}/login`)
+    await peer.locator('#username').waitFor()
+    assert.equal(documents, 1)
+    direct.finish()
+  } finally {
+    await direct.settle()
+    await peer.close()
+  }
+}
+
 async function signOut(page, panel, origin, direct) {
   await button(panel, '当前账户').click()
   const stage = direct.begin('logout')
-  const [logout] = await Promise.all([
+  const [logout, login] = await Promise.all([
     page.waitForResponse(response => response.url() === `${origin}/api/auth/logout`
       && response.request().method() === 'POST' && direct.enrolled(response)),
+    page.waitForResponse(res => res.url() === `${origin}/login` && res.request().isNavigationRequest()),
     button(panel, '退出登录').click(),
   ])
-  const valid = directResponse(logout, 'application/json')
+  const valid = directResponse(logout, 'application/json') && directResponse(login, 'text/html')
   await page.waitForURL(`${origin}/login`)
   await page.locator('#username').waitFor()
   assert.ok(!(await page.context().cookies(origin)).some(cookie => cookie.name === 'dsh_session'))
   direct.record(stage, 'logout', valid)
   await direct.end(stage)
+}
+
+async function checkRevoked(page, state, fields) {
+  assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type), 'reload')
+  assert.deepEqual(fields, { scopeId: 'personal', writable: true })
+  await editableComposer(page).waitFor()
+  assert.equal(await page.locator(`[data-row-key="session:${state.groupSessionId}"]`).count(), 0)
+  const group = groupSession(state)
+  assert.equal(await page.getByText(group.text).count(), 0)
+  assert.equal(await page.getByText(cardSample.prose).count(), 0)
+  assert.equal(await page.getByText(cardSample.code).count(), 0)
+  assert.equal(await page.getByAltText(group.image.ref.name, { exact: true }).count(), 0)
 }
 
 async function clearDraft(input) {
@@ -466,19 +661,17 @@ export async function browser(api, state) {
   async function isolated(client, role, run) {
     check(`${role}: create isolated context`)
     const context = await client.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' })
+    context.setDefaultTimeout(pageTimeout)
+    context.on('page', tab => tab.on('pageerror', () => { clientFailure ??= 'uncaught client exception' }))
     const page = await context.newPage()
-    const seen = new Set()
-    const audit = { notices: 0, batches: [], visibleRefusals: 0, signingOut: false, suppressFailureShot: false }
+    const minimums = createBrowserEvidence(origin, page.mainFrame(), browserMinimums[role])
+    const audit = { notices: 0, batches: [], catalogs: new Set(), visibleRefusals: 0, signingOut: false, suppressFailureShot: false }
     try {
       await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
-      page.setDefaultTimeout(pageTimeout)
       const account = role === 'new member' ? member : accounts[role]
       audit.direct = observeDirect(page, origin, role, account.username, () => { clientFailure ??= 'direct-browser-response' })
-      page.on('pageerror', () => { clientFailure ??= 'uncaught client exception' })
-      page.on('request', request => {
-        if (request.isNavigationRequest() && request.url() === `${origin}/`) audit.batches = []
-        if (request.url() === `${origin}/api/auth/logout` && request.method() === 'POST') audit.signingOut = true
-        if (request.url() === `${origin}/api/auth/login` && request.method() === 'POST') audit.signingOut = false
+      // Classify every tab, but enroll minimums only on this role's primary page.
+      context.on('request', request => {
         const { pathname, origin: requestOrigin } = new URL(request.url())
         if (pathname.startsWith('/api/sessionReferenceResolver/') || pathname.startsWith('/api/fileReferences/')) {
           audit.suppressFailureShot = true
@@ -488,8 +681,26 @@ export async function browser(api, state) {
           clientFailure ??= 'unexpected plugin management request'
         }
         if (requestOrigin === origin && request.method() === 'POST' && pathname.startsWith('/api/')
-          && !auditPost(pathname, casesById, seen)) {
-          clientFailure ??= 'unexpected browser API operation'
+          && !auditPost(pathname, casesById)) clientFailure ??= 'unexpected browser API operation'
+      })
+      page.on('framenavigated', minimums.navigated)
+      page.on('request', minimums.start)
+      page.on('request', request => {
+        if (request.isNavigationRequest() && request.url() === `${origin}/`) {
+          audit.batches = []
+          audit.catalogs.clear()
+        }
+        if (request.url() === `${origin}/api/auth/logout` && request.method() === 'POST') audit.signingOut = true
+        if (request.url() === `${origin}/api/auth/login` && request.method() === 'POST') audit.signingOut = false
+        const { pathname } = new URL(request.url())
+        if (role === 'admin' || role === 'new member') {
+          const method = modelCatalogs.find(id => pathname === `/api/${id}`)
+          if (method) {
+            audit.catalogs.add(method)
+            audit.batches.push(checkModelCatalog(request, origin, method)
+              .catch(() => { clientFailure ??= 'model catalog failed' }))
+            return
+          }
         }
         if (!/^\/api\/(settings|credentials|models)\//.test(pathname)) return
         if (request.method() !== 'POST') {
@@ -499,7 +710,8 @@ export async function browser(api, state) {
         if (pathname === '/api/settings/describe' || pathname === '/api/models/catalog') return
         if (pathname === '/api/credentials/describe') {
           if (role === 'admin' || role === 'new member') {
-            audit.batches.push(checkBatch(request).catch(() => { clientFailure ??= 'credential batch failed' }))
+            audit.catalogs.add('credentials/describe')
+            audit.batches.push(checkBatch(request, origin).catch(() => { clientFailure ??= 'credential batch failed' }))
           }
           return
         }
@@ -538,11 +750,15 @@ export async function browser(api, state) {
       }
       throw error
     } finally {
-      await context.close().finally(() => audit.direct?.settle())
+      try {
+        await Promise.all([minimums.settle(), audit.direct?.settle(), ...audit.batches])
+      } finally {
+        await context.close()
+      }
     }
     check(`${role}: verify browser operations`)
     try {
-      checkBrowserMinimums(browserMinimums[role], seen)
+      minimums.finish()
       audit.direct.finish()
     } catch (error) {
       // Forward only the fixed diagnostic for a validated operation, never a Playwright error.
@@ -569,12 +785,14 @@ export async function browser(api, state) {
       let documents = 0
       let connections = 0
       let grants = 0
+      let recoveries = 0
+      let mux
+      let closeCode
       const checkNavigation = () => {
         for (const id of createTargets) assert.ok(visible.has(id), 'session/create attempted in an invisible workspace')
         createTargets.clear()
         assert.equal(documents, boots, 'unexpected page refresh')
-        // Each group grant may cause a native reconnect before the explicit reload.
-        assert.ok(connections >= boots && connections <= boots + grants, 'unexpected mux connection count')
+        assert.equal(connections, boots + grants + recoveries, 'unexpected mux connection count')
       }
       const sidebar = async () => {
         for (const id of visible) await page.locator(`[data-row-key="workspace:${id}"]`).waitFor()
@@ -582,13 +800,16 @@ export async function browser(api, state) {
         const rows = page.locator('[data-row-key^="workspace:"]:not([data-row-key="workspace:"])')
         const keys = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.rowKey))
         assert.deepEqual(keys.sort(), Array.from(visible, id => `workspace:${id}`).sort())
-        const panels = globalPanels(page)
-        await panels.waitFor()
-        assert.equal(await button(panels, plugins).count(), 0)
+        // Schedule and Plugins were the last global panels. rc.1 omits
+        // their navigation entirely when neither provider is mounted.
+        assert.equal(await globalPanels(page).count(), 0)
+        assert.equal(await button(page, plugins).count(), 0)
         checkNavigation()
       }
       page.on('websocket', socket => {
-        if (new URL(socket.url()).pathname === '/api/remote.mux') connections++
+        if (!isMux(socket)) return
+        mux = socket
+        connections++
       })
       page.on('request', request => {
         if (request.isNavigationRequest() && request.frame() === page.mainFrame() && request.url() === `${origin}/`) documents++
@@ -607,13 +828,36 @@ export async function browser(api, state) {
         else clientFailure ??= `session/create HTTP ${response.status()} (${visible.has(workspaceId) ? 'visible' : 'invisible'} workspace)`
       })
       await installOnboardingHandlers(page)
-      const boot = async (action, ids) => {
+      if (role === 'reader') {
+        // Playwright reports closure without the native code. Observe the
+        // browser's own trusted close event, without driving the connection.
+        await page.exposeFunction('rc1MuxClosed', code => { closeCode = code })
+        await page.addInitScript(() => {
+          delete globalThis.BroadcastChannel
+          globalThis.WebSocket = new Proxy(WebSocket, {
+            construct(target, args, receiver) {
+              const socket = Reflect.construct(target, args, receiver)
+              if (new URL(socket.url).pathname === '/api/remote.mux') {
+                socket.addEventListener('close', event => {
+                  if (event.isTrusted) void globalThis.rc1MuxClosed(event.code)
+                }, { once: true, passive: true })
+              }
+              return socket
+            },
+          })
+        })
+      }
+      const boot = async (action, ids, revoked = false) => {
         checkNavigation()
         boots++
         if (admin || ids.includes(state.groupId)) visible.add(state.groupWorkspaceId)
         else visible.delete(state.groupWorkspaceId)
         const stage = audit.direct.begin(boots === 1 ? 'login' : 'reload')
-        const scopes = await observe(page, `${access}workspaceCreationScopes`, action, audit.direct.enrolled)
+        let fields
+        const start = revoked ? async () => {
+          fields = await observe(page, `${access}sessionAccess`, action, audit.direct.enrolled)
+        } : action
+        const scopes = await observe(page, `${access}workspaceCreationScopes`, start, audit.direct.enrolled)
         assert.deepEqual(scopes.map(scope => scope.scopeId).sort(), ids.sort())
         await page.waitForURL(`${origin}/`)
         check(`${role}: sidebar identity and workspace controls`)
@@ -631,23 +875,16 @@ export async function browser(api, state) {
         check(`${role}: verify workspace visibility and restoration targets`)
         await sidebar()
         await audit.direct.end(stage, scripts)
+        if (revoked) await checkRevoked(page, state, fields)
+      }
+      if (role === 'outsider') {
+        check('outsider: native login with inline scripting blocked')
+        await checkNativeLogin(page.context(), origin)
       }
       check(`${role}: login and enterprise scope lookup`)
-      await page.goto(`${origin}/login`)
+      assert.ok(directResponse(await page.goto(`${origin}/login`), 'text/html'))
       await loginFields(page, account)
       await boot(() => page.locator('#submit').click(), noGroups ? [] : [state.groupId])
-
-      if (admin) {
-        check('admin: More retains creation but not plugin management')
-        await button(globalPanels(page), /^(更多|More)$/).click()
-        const menu = page.getByRole('menu')
-        await menu.getByRole('menuitem', { name: /^(创建你的插件|Create your plugin)$/ }).waitFor()
-        assert.equal(await menu.getByRole('menuitem', { name: plugins }).count(), 0)
-        assert.equal(await menu.getByRole('menuitem', { name: /^(浏览更多插件|Browse other plugins)$/ }).count(), 0)
-        await evidence(page, 'plugins')
-        await page.keyboard.press('Escape')
-        await menu.waitFor({ state: 'hidden' })
-      }
 
       if (role === 'owner') {
         check('owner: recover a lost single-group reservation response')
@@ -734,11 +971,32 @@ export async function browser(api, state) {
         await checkModels(panel, audit)
         await evidence(page, 'settings')
       }
-      await selectEnterprise(panel, account, admin)
+      if (role === 'outsider') {
+        check('outsider: unavailable identity, manual retry and recoverable sign-out failure')
+        await checkAuthRecovery(page, panel, origin, account, audit)
+      } else await selectEnterprise(panel, account, admin)
       if (admin) {
         check('admin: create and verify member')
+        const role = await rpc(await login(account), 'authAdmin/createRole', {
+          label: 'Browser Legacy', permissions: ['group.create', ...legacyPermissions],
+        })
         member = await createMember(page, panel)
         await evidence(page, 'admin')
+        check('admin: legacy session flags stay hidden but survive editing')
+        await checkRoleEditor(page, panel, role)
+        check('admin: More tools retains creation but not plugin management')
+        await sharedSession(page, panel, state, false, evidence)
+        await page.locator('[data-sidebar-right-expand]').click()
+        const guide = page.locator('[data-sidebar-right-guide]:visible')
+        await button(guide, /^(更多工具|More tools)$/).click()
+        const menu = page.getByRole('menu')
+        await menu.getByRole('menuitem', { name: /^(创建你的插件|Create your plugin)$/ }).waitFor()
+        assert.equal(await menu.getByRole('menuitem', { name: plugins }).count(), 0)
+        assert.equal(await menu.getByRole('menuitem', { name: /^(浏览更多插件|Browse other plugins)$/ }).count(), 0)
+        await evidence(page, 'plugins')
+        await page.keyboard.press('Escape')
+        await menu.waitFor({ state: 'hidden' })
+        panel = await enterprise(page, account, admin)
       } else if (!noGroups) {
         check(`${role}: refresh shared library, decode journaled image and verify composer`)
         await sharedSession(page, panel, state, role === 'owner', evidence)
@@ -747,22 +1005,13 @@ export async function browser(api, state) {
           const owner = await login(accounts.owner)
           const membership = { groupId: state.groupId, username: account.username }
           check('reader: automatic reload and personal selection after live revocation')
-          const fields = await observe(page, `${access}sessionAccess`, () => boot(async () => {
+          await boot(async () => {
             await Promise.all([
               page.waitForEvent('framenavigated', frame => frame === page.mainFrame() && frame.url() === `${origin}/`),
               rpc(owner, 'authGroups/removeMember', membership),
             ])
-          }, []))
-          assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type), 'reload')
-          assert.equal(fields.scopeId, 'personal')
-          assert.equal(fields.writable, true)
-          await editableComposer(page).waitFor()
-          assert.equal(await page.locator(`[data-row-key="session:${state.groupSessionId}"]`).count(), 0)
-          const group = groupSession(state)
-          assert.equal(await page.getByText(group.text).count(), 0)
-          assert.equal(await page.getByText(cardSample.prose).count(), 0)
-          assert.equal(await page.getByText(cardSample.code).count(), 0)
-          assert.equal(await page.getByAltText(group.image.ref.name, { exact: true }).count(), 0)
+          }, [], true)
+          assert.equal(closeCode, 4003)
           await evidence(page, 'revoked-reader')
 
           check('reader: no group library entries after revocation')
@@ -777,10 +1026,84 @@ export async function browser(api, state) {
           grants++
           const granted = await observe(page, `${access}workspaceCreationScopes`, () => rpc(owner, 'authGroups/addMember', membership))
           assert.deepEqual(granted.map(scope => scope.scopeId), [state.groupId])
+          assert.equal(closeCode, 4002)
           visible.add(state.groupWorkspaceId)
           await add(page).waitFor()
           await sidebar()
           await boot(() => page.reload(), [state.groupId])
+          panel = await enterprise(page, account, admin)
+          await sharedSession(page, panel, state, false, evidence)
+
+          const context = page.context()
+          const offline = async () => {
+            assert.ok(!mux.isClosed())
+            await Promise.all([mux.waitForEvent('close'), context.setOffline(true)])
+            await page.waitForFunction(() => !navigator.onLine)
+            await add(page).waitFor({ state: 'detached' })
+            await editableComposer(page).waitFor({ state: 'hidden' })
+            checkNavigation()
+          }
+          const recover = async action => {
+            const previous = mux
+            const document = documents
+            recoveries++
+            const [next] = await Promise.all([
+              page.waitForEvent('websocket', socket => isMux(socket) && socket !== previous && documents === document),
+              action(),
+            ])
+            assert.ok(previous.isClosed() && next !== previous)
+          }
+          const reconcile = async (sessionId, expected, action) => {
+            let fields
+            const scopes = await observe(page, `${access}workspaceCreationScopes`, async () => {
+              fields = await observe(page, `${access}sessionAccess`, () => recover(action),
+                response => response.request().postDataJSON().payload.args.sessionId === sessionId)
+            })
+            assert.deepEqual(fields, expected)
+            assert.deepEqual(scopes.map(scope => scope.scopeId), [state.groupId])
+            await selectedSession(page, sessionId).waitFor()
+            await add(page).waitFor()
+            await sidebar()
+          }
+          check('reader: separate login logout reconnects without erasing a valid browser session')
+          assert.ok(await page.evaluate(() => typeof BroadcastChannel === 'undefined'))
+          const cookie = await sessionCookie(page, origin)
+          const other = await login(account)
+          const previous = mux
+          closeCode = undefined
+          const [probe] = await Promise.all([
+            page.waitForRequest(request => mux !== previous && request.url() === `${origin}/api/auth/session`
+              && request.method() === 'GET').then(request => request.response()),
+            reconcile(state.groupSessionId, { scopeId: state.groupId, writable: false }, async () => {
+              await Promise.all([mux.waitForEvent('close'), checkLogout(api, other)])
+            }),
+          ])
+          assert.equal(closeCode, 1001)
+          assert.ok(directResponse(probe, 'application/json'))
+          const identity = await probe.json()
+          assert.ok(identity.authenticated === true && identity.principal.username === account.username)
+          assert.ok(await sessionCookie(page, origin) === cookie)
+
+          check('reader: missed revocation purges shared content on reconnect')
+          await offline()
+          await rpc(owner, 'authGroups/removeMember', membership)
+          // Enroll before recovery, but only the ensuing document can own the boot witnesses.
+          await boot(() => recover(() => context.setOffline(false)), [], true)
+
+          check('reader: missed grant restores the picker and read-only conversation in place')
+          const selection = page.locator('[data-row-key^="session:"][aria-selected="true"]')
+          const retained = (await selection.getAttribute('data-row-key')).slice('session:'.length)
+          assert.ok(retained && retained !== state.groupSessionId)
+          await offline()
+          await rpc(owner, 'authGroups/addMember', membership)
+          visible.add(state.groupWorkspaceId)
+          await reconcile(retained, { scopeId: 'personal', writable: true }, () => context.setOffline(false))
+          await editableComposer(page).waitFor()
+          await observe(page, `${access}beginWorkspaceCreation`, () => add(page).click(),
+            response => response.request().postDataJSON().payload.args.scopeId === state.groupId)
+          await button(picker(page), editPath).waitFor()
+          await observe(page, `${access}cancelWorkspaceCreation`, () => button(picker(page), /^(取消|Cancel)$/).click())
+          await picker(page).waitFor({ state: 'hidden' })
           panel = await enterprise(page, account, admin)
           await sharedSession(page, panel, state, false, evidence)
         }
@@ -789,7 +1112,11 @@ export async function browser(api, state) {
       }
       check(`${role}: sign out`)
       checkNavigation()
-      await signOut(page, panel, origin, audit.direct)
+      const leave = () => signOut(page, panel, origin, audit.direct)
+      if (role === 'outsider') {
+        check('outsider: authenticated peer follows primary logout')
+        await withLogoutPeer(page, origin, account, () => { clientFailure ??= 'direct-browser-response' }, leave)
+      } else await leave()
       checkNavigation()
       check(`${role}: close context`)
     })
@@ -828,7 +1155,7 @@ export async function browser(api, state) {
       return panel
     }
 
-    await page.goto(`${origin}/login`)
+    assert.ok(directResponse(await page.goto(`${origin}/login`), 'text/html'))
     await loginFields(page, member)
     await visit(submit, false, 0)
     const reloaded = await visit(() => page.reload(), true, 1)

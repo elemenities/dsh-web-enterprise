@@ -225,6 +225,30 @@ const pluginEndpoints = Object.entries(pluginMethods).flatMap(([namespace, names
   names.map(name => `${namespace}/${name}`));
 const pluginProbes = ['pluginManager/listBundles', 'pluginInventory/list', 'actionCards/act', 'pluginRecommendations/describe'];
 
+// Inert by construction: no valid deployment action or real resource identifier.
+const deploymentProbes = [
+  'workspace/archiveAllSessions', 'workspace/initializeDefault', 'agentPresets/read', 'deviceHub/list',
+  'deviceHub/requestLogout', 'llm/discoverModels', 'officeKit/generation', 'officeKit/render',
+  'subagents/prompt', 'subagents/interruptByUser', 'subagents/selectModelByUser', 'job/kill', 'deepseekChatImport/limits',
+  ...['stopFromPanel', 'undefineFromPanel', 'getClientCode', 'reportClientGuardFailure', 'reportRenderFailure',
+    'resolveInspectQuery', 'runHostHalf', 'settleUserRun', 'resolveRequestRun', 'invoke', 'syncInspectManifest']
+    .map(name => `dynamicCordisRunner/${name}`),
+  ...['catalog', 'history', 'create', 'edit', 'run', 'deleteInactive', 'deliveryLimits', 'list', 'view'].map(name => `schedule/${name}`),
+  ...['getState', 'getProfile', 'getBalance', 'hasRunningAccountTasks', 'startSignIn', 'cancelSignIn', 'signOut',
+    'getNotifications', 'getNotificationContent', 'reportNotificationEvent'].map(name => `account/${name}`),
+  'connectorAccounts/start', 'connectorAccounts/cancel', 'mcpManager/probe', 'mcpManager/restart',
+];
+
+export async function rejectDeployment(api, user, admission) {
+  const headers = admission?.origin ? { origin: admission.origin } : undefined;
+  for (const method of deploymentProbes) {
+    const response = await api.request(`/api/${method}`, user, {
+      type: 'client-request', rpcId: randomUUID(), method, payload: { args: { invalidProbe: true } },
+    }, headers);
+    await refused(response, 'POST', admission);
+  }
+}
+
 export async function rejectPluginAccess(api, user, { admission, full = false } = {}) {
   const headers = admission?.origin ? { origin: admission.origin } : undefined;
   for (const method of full ? pluginEndpoints : pluginProbes) {
@@ -362,6 +386,31 @@ async function catalog(api, user) {
   return value.default;
 }
 
+async function checkWebCatalogs(api, user) {
+  const read = method => configuration(api, user, method);
+  const text = value => typeof value === 'string' && !!value.trim();
+  const only = (row, keys) => Object.keys(row).every(key => keys.includes(key));
+  const rows = (items, check) => Array.isArray(items) && items.every(check);
+  const presets = await read('agentPresets/list');
+  assert.ok(only(presets, ['presets']) && rows(presets.presets, row =>
+    only(row, ['id', 'name', 'order', 'isDefault', 'broken']) && text(row.id) && typeof row.isDefault === 'boolean'
+    && (row.name === undefined || typeof row.name === 'string') && (row.order === undefined || Number.isFinite(row.order))
+    && (row.broken === undefined || row.broken === 'Preset unavailable.')), 'preset display fields');
+  const permissions = await read('permissionPresets/catalog');
+  const option = row => only(row, ['name', 'value']) && text(row.value) && typeof row.name === 'string';
+  assert.ok(only(permissions, ['options', 'defaultOptions', 'defaultPreset']) && text(permissions.defaultPreset)
+    && rows(permissions.options, option) && rows(permissions.defaultOptions, option), 'permission display fields');
+  assert.ok(rows(await read('llm/listProviders'), row => only(row, ['id', 'name']) && text(row.id)
+    && typeof row.name === 'string'), 'provider display fields');
+  assert.ok(rows(await read('llm/listConfigurableProviders'), row =>
+    only(row, ['provider', 'displayName', 'settingsNs', 'settingsPath', 'declared']) && text(row.provider)
+    && text(row.displayName) && text(row.settingsNs) && rows(row.settingsPath, text)
+    && (row.declared === undefined || typeof row.declared === 'boolean')), 'configurable display fields');
+  const web = await read('web/listProviders');
+  const adapter = row => only(row, ['id', 'title']) && text(row.id) && (row.title === undefined || typeof row.title === 'string');
+  assert.ok(only(web, ['search', 'fetch']) && rows(web.search, adapter) && rows(web.fetch, adapter), 'web display fields');
+}
+
 async function deploymentFiles() {
   const required = ['profiles/web/package.json', 'profiles/web/pnpm-lock.yaml'];
   const files = [
@@ -410,6 +459,8 @@ export async function checkWebSettings(api, users, settings) {
   }
   for (const user of Object.values(users)) {
     const description = await describeAndProbe(user);
+    await checkWebCatalogs(api, user);
+    await rejectDeployment(api, user);
     const notice = noticeNamespace(description, false);
     await credentials(api, user, [settings.present, settings.absent], settings);
     if (user !== owner) assert.ok(isDeepStrictEqual(await catalog(api, user), initialDefault), 'different deployment default');

@@ -6,7 +6,10 @@ workspace-file operations and desktop openers. M9 restricts configuration
 writes and M10 blocks web plugin management. M11 withdraws reference discovery
 and automatic session snapshots. M12 and M13 check unary and direct web
 access. M14 combines regression checks, visual review and both recorded
-policy decisions. These checks do not establish tenant isolation.
+policy decisions. M15–M20 extend that gate to login recovery, ownership,
+offline changes, scoped operations, private assets and response-backed
+browser evidence. Active OAuth callback scope still blocks release.
+These checks do not establish tenant isolation.
 Use separate instances, storage and OS permissions
 across trust domains. Source citations refer to the pinned Harness tree;
 acceptance uses the published CLI.
@@ -220,6 +223,21 @@ index-read projection is unchanged.
   Account and MCP OAuth callback checks cover idle listeners only.
 - **M14 — Release decision.** Require complete focused and packed runs,
   visual review of this run's captures and two independent policy decisions.
+- **M15 — Accounts.** Prevent concurrent duplicate names; recover from
+  unavailable identity checks and failed sign-out, including a second tab.
+- **M16 — Ownership.** Preserve the original creator and scope on successful
+  creation and fork, expire unused workspace choices, and hide removed
+  creators' group shares. Membership and admin audit supersede legacy flags.
+- **M17 — Reconnection.** Block writes until fresh checks, handle grants and
+  removals missed offline and suppress queued copies of settled prompts.
+- **M18 — Unary targets.** Require the declared target, recheck current
+  rights through delivery, filter workspace receipts and refuse unbound
+  child, job, document and dynamic control operations.
+- **M19 — Web authority.** Refuse deployment actions for every role. Retain
+  display catalogs and local administration. Require login for scripts and
+  plugin resources. Clear old proxy and browser caches during migration.
+- **M20 — Release evidence.** Test and package a single source snapshot.
+  Count successful, correlated browser RPCs, not requests alone.
 
 ## M3 results
 
@@ -273,18 +291,23 @@ bash acceptance/rc1-release.sh
    Node 26.13.1, `@deepseek-ai/dsh@0.3.0-rc.1`, pnpm 11.28.5, ws 8.21.3,
    Playwright 1.56.1 and Chromium build 1194. The runtime supplies the
    `@deepseek-ai/*` peers.
+   The launcher stages package metadata, patch, README, `lib`, `src`,
+   tests and acceptance once. Both phases use this private snapshot.
 2. **Focused.** All eight test files must pass without skips: admission,
    auth smoke, smoke, stream access, Fetch access, unary coverage, direct
    coverage and the release gate. Stream access includes stream policy.
-3. **Packed.** One test installs the checkout tarball into the real web
+3. **Packed.** One test verifies the snapshot tarball contains the shipped
+   files but no tests, dependencies or evidence, then installs it into the real web
    profile at `/` on loopback. It checks admission, a disabled access
    provider, seeded data, registrations and a clean restart, in that order.
    The final boot exercises five isolated browser contexts: admin, outsider,
    owner, reader and new member. The `PASS` lines report regression results,
    not approval. Record the tarball integrity, runtime and profile lock
    SHA-256 digests and login, session and shell cache classes. The profile
-   lock references the temporary tarball. An `absent` cache directive is
-   evidence for review, not a passing cache policy.
+   lock references the temporary tarball. All three cache classes must be
+   `no-store`; owned responses also require `private`. Browser minimums
+   require a matching successful JSON response in the enrolled page and
+   document. Failed attempts, other tabs and stale responses do not count.
 4. **Captures and review.** At `REVIEW`, open all seven PNGs in the printed
    private directory. Compare them with the checklist below. The command
    checks the exact file set and matches each image to the browser's bytes
@@ -297,7 +320,7 @@ bash acceptance/rc1-release.sh
 | `reader.png` | The shared conversation shows its image and a read-only composer. |
 | `revoked-reader.png` | The personal view no longer shows the group conversation, image or workspace. |
 | `settings.png` | Models configuration is read-only and shows no credential values. |
-| `plugins.png` | More retains plugin creation but not plugin management or browsing. |
+| `plugins.png` | More tools in the right sidebar retains plugin creation but not plugin management or browsing. |
 | `commands.png` | The slash-command menu appears over the writable composer. |
 
 Type exactly `REVIEWED` and press Enter **only if all seven match**.
@@ -435,7 +458,8 @@ registry probes disabled, then restarts with the shipped browser controls.
 
 The Plugins panel, its connector configuration sections, plugin `@`
 references, recommendation cards and their General switch are absent.
-**More → Create your plugin** remains a draft action. Chat hides historical
+**More tools → Create your plugin** remains a right-sidebar draft action.
+The left global panel list disappears with Schedule and Plugins. Chat hides historical
 card markup without removing it from the session. The `plugin_manager`
 agent tool is separate: full access or a writer's approval can still allow
 profile-wide changes.
@@ -464,10 +488,12 @@ prompt. A final restart without overlays checks the browser, including
 
 ## Remaining policy and coverage limits
 
-Unary holds concern target contracts, deployment authority, resource
-binding and insufficient evidence. Direct holds concern the login method,
-caching of sensitive responses, anonymous content and callback scope.
-Passing regression tests does not resolve these questions.
+The two active callback decisions remain on HOLD: `/oauth/callback` and
+`/mcp/oauth/callback/<id>` can use temporary middleware before WebServer
+admission. Idle registration counts, a static 401 or refused web initiation
+cannot prove their scope. Clearance requires a separately authorized active
+exercise or a proven upstream restriction. Passing regression alone does
+not clear a policy. The same applies to new or changed registrations.
 
 Acceptance covers one trust domain only. It does not exercise active OAuth
 callbacks, establish host filesystem permissions, test non-root deployments

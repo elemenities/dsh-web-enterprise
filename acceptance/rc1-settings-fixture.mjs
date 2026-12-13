@@ -15,10 +15,18 @@ export const Config = z.object({
   token: z.string().role('secret').volatile(),
 });
 export const inject = ['auth', 'webServer', 'connection', 'typert', 'typertGateway',
+  'sessionController', 'configEditor',
   'settingsController', 'credentialsController', 'modelController', 'sessionReferenceResolver', 'fileReferences',
   ...Object.keys(pluginMethods)];
 
 function checkRegistrations(ctx) {
+  // saveSelection looks up the optional editor through its Cordis use site.
+  // Check that exact native caller, with the normal profile editor present.
+  const controller = ctx.sessionController[symbols.original] ?? ctx.sessionController;
+  const defaults = controller.commands.ctx.agentDefaultModel;
+  assert.equal(typeof ctx.configEditor.edit, 'function');
+  assert.equal(typeof defaults.saveSelection, 'function');
+  assert.equal(defaults.ctx.get('configEditor'), undefined);
   const interceptor = ctx.connection._interceptors.get('/api');
   const { local } = ctx.typert;
   assert.equal(typeof ctx.typertGateway.invoke, 'function');

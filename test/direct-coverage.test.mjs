@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { directCases, directVerdict, validateDirectCases } from '../acceptance/rc1-direct-cases.mjs';
 import { compareDirect, directSignal } from '../acceptance/rc1-direct-registry.mjs';
-import { readLogin, scriptPaths } from '../acceptance/rc1-direct.mjs';
+import { authError, checkLogout, checkSession, checkShell, readLogin, scriptPaths } from '../acceptance/rc1-direct.mjs';
 import { createDirectBrowser } from '../acceptance/rc1-direct-browser.mjs';
 import { unarySignal } from '../acceptance/rc1-unary.mjs';
 
@@ -36,7 +36,7 @@ function observe(change = () => {}, rows = expected) {
   const hooks = Object.assign(Object.create(null), {
     'webserver/authorize': [foreign, local],
     'webserver/upgrade': [{ ...foreign, global: true }],
-    'webserver/request': [foreign],
+    'webserver/request': [foreign, local],
   });
   const events = { _hooks: hooks, dispatch: unused };
   const exact = { kind: 'exact', path: '/form', auth: 'anonymous', handler: unused };
@@ -84,8 +84,11 @@ test('unreadable registries, metadata and responders fail without calling getter
 });
 
 test('idle counts include global and matching hooks only; malformed listeners fail closed', () => {
-  assert.equal(observe(({ hooks }) => { delete hooks['webserver/request']; }), undefined);
   for (const change of [
+    ({ hooks }) => { delete hooks['webserver/request']; },
+    ({ hooks }) => hooks['webserver/request'].pop(),
+    ({ hooks }) => { hooks['webserver/request'][1] = hooks['webserver/request'][0]; },
+    ({ hooks }) => { hooks['webserver/request'][1] = hooks['webserver/upgrade'][0]; },
     ({ hooks, local }) => hooks['webserver/request'].push(local),
     ({ hooks }) => { delete hooks['webserver/upgrade']; },
     ({ hooks }) => { hooks['webserver/upgrade'][0].removed = true; },
@@ -146,7 +149,7 @@ test('login checks identity, expiry, cookie, cache safety and no echoed token wi
   const principal = { username: 'example', userId: 'synthetic' };
   const good = { authenticated: true, principal, expiresAt: new Date(Date.now() + 60000).toISOString() };
   const cookie = `dsh_session=${privateValue}; HttpOnly; SameSite=Strict; Path=/; Max-Age=60`;
-  function login({ status = 200, body = good, type = 'application/json', cookies = [cookie], cache = 'private' } = {}) {
+  function login({ status = 200, body = good, type = 'application/json', cookies = [cookie], cache = 'private, no-store' } = {}) {
     const headers = new Headers({ 'content-type': type, 'cache-control': cache });
     for (const value of cookies) headers.append('set-cookie', value);
     const res = new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers });
@@ -158,8 +161,43 @@ test('login checks identity, expiry, cookie, cache safety and no echoed token wi
     { body: { ...good, principal: { ...principal, username: 'other' } } },
     { body: { ...good, expiresAt: new Date(0).toISOString() } }, { cookies: [cookie.split(';')[0]] },
     { cookies: [cookie, cookie] }, { body: { ...good, principal: { ...principal, extra: privateValue } } },
-    { cache: 'public' }, { cache: 'private, s-maxage=30' },
+    { cache: 'private' }, { cache: 'no-store' }, { cache: 'private, no-store, public' },
+    { cache: 'private, no-store, S-MaxAge = 30' }, { cache: 'private="x", no-store' },
   ]) await assert.rejects(login(changes), error => error.message === 'direct-login');
+});
+
+test('guest discovery, auth errors, logout and shell HEAD reject incomplete cache protection', async () => {
+  for (const cache of [null, 'private', 'no-store', 'public, private, no-store', 'private, s-maxage=1, no-store']) {
+    const headers = new Headers({ 'content-type': 'application/json' });
+    if (cache) headers.set('cache-control', cache);
+    const api = { request: () => Response.json({ authenticated: false }, { headers }), diag() {} };
+    await assert.rejects(checkSession(api, undefined, false), { message: 'direct-session' });
+    await assert.rejects(authError(Response.json({ code: 'forbidden', message: privateValue }, { headers, status: 403 }),
+      403, 'forbidden'), { message: 'direct-auth-forbidden' });
+    headers.set('set-cookie', 'dsh_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    await assert.rejects(checkLogout(api, undefined), { message: 'direct-logout' });
+    headers.delete('set-cookie');
+    headers.set('content-type', 'text/html');
+    api.request = () => new Response(null, { headers });
+    await assert.rejects(checkShell(api, {}, '/', 'HEAD'), { message: 'direct-shell' });
+  }
+});
+
+test('only authenticated admin discovery with access carries an audit digest', async () => {
+  function probe(roles, digest, access) {
+    const user = roles && { principal: { roles } };
+    const headers = new Headers({ 'cache-control': 'NO-STORE, Private' });
+    if (digest !== undefined) headers.set('x-dsh-audit-scopes', digest);
+    const api = { request: () => Response.json({ authenticated: !!user, principal: user?.principal }, { headers }), diag() {} };
+    return checkSession(api, user, !!user, access);
+  }
+  const digest = 'a'.repeat(64);
+  await probe(['admin'], digest);
+  await probe(['admin'], undefined, false);
+  for (const args of [[undefined, digest], [['member'], digest], [['admin'], digest, false],
+    [['admin'], undefined], [['admin'], privateValue]]) {
+    await assert.rejects(probe(...args), { message: 'direct-session' });
+  }
 });
 
 function stage(audit, kind, omit) {
@@ -171,15 +209,29 @@ function stage(audit, kind, omit) {
   return key;
 }
 
-test('reader requires both actual reloads, not just a successful login and reconnects', () => {
+test('reader requires both reloads and the offline-removal purge, not just reconnects', () => {
   const reader = createDirectBrowser('reader');
-  for (const kind of ['login', 'reload', 'reload', 'logout']) stage(reader, kind);
+  for (const kind of ['login', 'reload', 'reload', 'reload', 'logout']) stage(reader, kind);
   reader.finish();
   const partial = createDirectBrowser('reader');
   stage(partial, 'login');
   stage(partial, 'reload');
+  stage(partial, 'reload');
   rejects(() => partial.begin('logout'), 'direct-browser-order');
   rejects(() => stage(createDirectBrowser('admin'), 'login', 'plugin'), 'missing-direct-browser');
+});
+
+test('outsider peer needs an independent shell boot and cannot complete the primary login', () => {
+  const primary = createDirectBrowser('outsider');
+  const peer = createDirectBrowser('outsider-peer');
+  rejects(() => peer.begin('login'), 'direct-browser-order');
+  const boot = stage(peer, 'reload');
+  peer.finish();
+  const login = primary.begin('login');
+  rejects(() => primary.record(boot, 'session', true), 'direct-browser-order');
+  primary.record(login, 'login', true);
+  rejects(() => primary.end(login), 'missing-direct-browser login document');
+  rejects(() => stage(createDirectBrowser('outsider-peer'), 'reload', 'session'), 'missing-direct-browser reload session');
 });
 
 test('old or invalid response evidence cannot complete the next browser stage', () => {

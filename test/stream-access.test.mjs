@@ -17,6 +17,8 @@ const snapshot = id => ({ type: 'snapshot', header: { id }, cursor: -1, records:
 	projections: { asOfSeq: -1, values: {} } });
 const ready = clientId => ({ type: 'ready', clientId, host: { home: '/home' } });
 const waterfall = { type: 'waterfall', event: 'approval/request', agentId: 'shared', eventId: 'event', request: { reason: 'restricted' } };
+const cancellation = { type: 'cancel', eventId: waterfall.eventId };
+const fence = { type: 'emit', event: 'commands/change', args: [] };
 
 class Socket extends EventEmitter {
 	readyState = 1;
@@ -30,10 +32,22 @@ class Socket extends EventEmitter {
 }
 
 function source() {
+	const queued = [];
 	return {
 		[Symbol.asyncIterator]() { return this; },
-		next() { this.read = Promise.withResolvers(); return this.read.promise; },
-		async push(value) { this.read.resolve({ value, done: false }); await tick(); },
+		next() {
+			if (queued.length) return queued.shift();
+			this.read = Promise.withResolvers();
+			return this.read.promise;
+		},
+		async push(value) {
+			const item = { value, done: false };
+			if (this.read) {
+				this.read.resolve(item);
+				this.read = undefined;
+			} else queued.push(item);
+			await tick();
+		},
 		return() { this.returned = true; this.read?.resolve({ done: true }); return { done: true }; },
 	};
 }
@@ -281,31 +295,103 @@ test('closing one tab invalidates just its reply; a losing tab receives cancella
 	assert.equal(calls, 1);
 	assert.equal(replies.filter(r => r.ok).length, 1);
 	const losing = replies[0].ok ? 2 : 1;
-	await opened[losing].stream.push({ type: 'cancel', eventId: 'event' });
-	assert.equal(tabs[losing].frames.at(-1).value.type, 'cancel');
+	const source = opened[losing].stream;
+	assert.equal((await answer(String(losing))).error.code, 'remote-access/denied');
+	await source.push(cancellation);
+	await source.push(cancellation);
+	await source.push(fence);
+	assert.deepEqual(tabs[losing].frames.map(frame => frame.value), [ready(String(losing)), waterfall, cancellation, fence]);
+	assert.equal((await answer(String(losing))).error.code, 'remote-access/denied');
+	assert.equal(calls, 1);
 });
 
-test('a network-blocked ready frame cannot stall another connection’s explicit delegation', async t => {
+for (const outcome of [{ kind: 'result', value: 'allowed-once' }, { kind: 'rejected', error: { message: 'no' } }, { kind: 'next' }]) {
+	test(`${outcome.kind} while a sibling waterfall is blocked by network backpressure`, async t => {
+		const { ws, opened, auth, peer, events, connect } = await fixture(t);
+		auth.registerEventAnswerPolicy(() => undefined);
+		const other = connect().ws;
+		ws.open('events', '$events');
+		other.open('events', '$events');
+		other.open('journal', 'session/follow', request('shared'));
+		await tick();
+		const [{ stream: writer }, { stream: blocked }, { stream: journal }] = opened;
+		await writer.push(ready('writer'));
+		// Exercise both an already pulled waterfall and one queued behind ready.
+		const pulled = outcome.kind === 'result';
+		if (pulled) await blocked.push(ready('blocked'));
+		const large = snapshot('shared');
+		large.projections.values.title = 'x'.repeat(1_048_576);
+		await journal.push(large);
+		if (!pulled) await blocked.push(ready('blocked'));
+		await blocked.push(waterfall);
+		await writer.push(waterfall);
+		const visible = () => other.frames.filter(frame => frame.streamId === 'events').map(frame => frame.value);
+		assert.deepEqual(visible(), pulled ? [ready('blocked')] : []);
+
+		const calls = [];
+		const answer = clientId => events.answer({ clientId, eventId: waterfall.eventId, outcome }, peer,
+			{ handler(_, { args }) { calls.push(args.clientId); return { ok: true }; } }, AbortSignal.timeout(1000));
+		assert.ok((await answer('writer')).ok);
+		assert.equal((await answer('writer')).error.code, 'remote-access/denied');
+		assert.deepEqual(calls, ['writer']);
+		other.writes[pulled ? 1 : 0]();
+		await tick();
+		if (outcome.kind === 'next') {
+			await blocked.push(fence);
+			assert.deepEqual(visible(), [ready('blocked'), waterfall, fence]);
+			assert.ok((await answer('blocked')).ok);
+			assert.deepEqual(calls, ['writer', 'blocked']);
+		} else {
+			assert.equal((await answer('blocked')).error.code, 'remote-access/denied');
+			await blocked.push(cancellation);
+			await blocked.push(fence);
+			assert.deepEqual(visible(), [ready('blocked'), fence]);
+			assert.deepEqual(calls, ['writer']);
+		}
+	});
+}
+
+test('an opening replacement cannot replay a terminal frame even if forwarding fails', async t => {
 	const { ws, opened, auth, peer, events, connect } = await fixture(t);
 	auth.registerEventAnswerPolicy(() => undefined);
-	const other = connect();
+	const other = connect().ws;
 	ws.open('events', '$events');
-	other.ws.open('events', '$events');
-	other.ws.open('journal', 'session/follow', request('shared'));
+	other.open('events', '$events');
 	await tick();
 	await opened[0].stream.push(ready('writer'));
+	await opened[1].stream.push(ready('old'));
 	await opened[0].stream.push(waterfall);
-	const large = snapshot('shared');
-	large.projections.values.title = 'x'.repeat(1_048_576);
-	await opened[2].stream.push(large);
-	await opened[1].stream.push(ready('blocked'));
-	assert.equal(other.ws.frames.length, 1);
-	const response = await events.answer({ clientId: 'writer', eventId: 'event', outcome: { kind: 'next' } }, peer,
-		{ handler() { return { ok: true }; } }, AbortSignal.timeout(1000));
-	assert.ok(response.ok);
-	other.ws.writes[0]();
+	await opened[1].stream.push(waterfall);
+	other.post('cancel', 'events');
+	other.open('events', '$events');
 	await tick();
-	assert.equal(other.ws.frames[1].value.clientId, 'blocked');
+	const replacement = opened[2].stream;
+	const forwarded = Promise.withResolvers();
+	const calls = [];
+	const answer = clientId => events.answer({ clientId, eventId: waterfall.eventId, outcome: { kind: 'result' } }, peer,
+		{ handler(_, { args }) { calls.push(args.clientId); return forwarded.promise; } }, peer.signal);
+	const pending = answer('writer');
+	await tick();
+	assert.deepEqual(calls, ['writer']);
+	// The native generation was opening at settlement. Its replay can arrive
+	// before the interceptor's promise resolves, but cannot acquire a grant.
+	await replacement.push(ready('new'));
+	await replacement.push(waterfall);
+	await replacement.push(cancellation);
+	await replacement.push(fence);
+	assert.deepEqual(other.frames.map(frame => frame.value), [ready('old'), waterfall, ready('new'), fence]);
+	forwarded.resolve({ ok: false });
+	assert.equal((await pending).error.code, 'gateway/service-unavailable');
+	assert.equal(ws.code, 1011);
+	assert.equal((await answer('new')).error.code, 'remote-access/denied');
+	assert.deepEqual(calls, ['writer']);
+
+	// A distinct native object with the same ID is not the settled event.
+	const later = { ...waterfall, request: { reason: 'unrelated' } };
+	await replacement.push(later);
+	assert.deepEqual(other.frames.at(-1).value, later);
+	assert.ok((await events.answer({ clientId: 'new', eventId: later.eventId, outcome: { kind: 'result' } }, peer,
+		{ handler() { return { ok: true }; } }, peer.signal)).ok);
 });
 
 test('delegation waits for a generation that expires during participant validation', async t => {

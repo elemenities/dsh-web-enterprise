@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  auditPost, checkBrowserMinimums, commandsOutcome, createRoleEvidence, inspectBinding, releaseVerdict,
-  resolveUnary, unarySignal, usersOutcome, validateCases,
+  auditPost, commandsOutcome, createBrowserEvidence, createRoleEvidence, inspectBinding, releaseVerdict,
+  resolveUnary, rpcValue, unarySignal, usersOutcome, validateCases,
 } from '../acceptance/rc1-unary.mjs';
 
 // Synthetic observations and independent expectations. No runtime or production register.
@@ -280,22 +280,117 @@ test('only one expected stdout readiness signal counts; child failures have a cl
   }
 });
 
-test('browser flags are exact, per scenario, and separate from direct, Fetch and settlement traffic', () => {
+test('browser classification is exact and includes direct, Fetch and settlement exceptions', () => {
   const cases = expected(command, events, outside('catalog/unused', 'absent'), { ...row('old/verb'), state: 'unbound' });
-  const seen = new Set();
-  for (const path of ['auth/login', 'auth/logout', 'session/uploadFileBinary', '$events/result']) {
-    assert.equal(auditPost(`/api/${path}`, cases, seen), true);
+  for (const path of ['auth/login', 'auth/logout', 'session/uploadFileBinary', '$events/result', command.id]) {
+    assert.equal(auditPost(`/api/${path}`, cases), true);
   }
   for (const path of ['auth/session', 'auth/login/extra', 'remote.mux', 'session/uploadFileBinary/extra', 'catalog/unused',
     'old/verb', 'commands/private-sentinel', 'commands/list?private-sentinel', 'commands/list/extra']) {
-    assert.equal(auditPost(`/api/${path}`, cases, seen), false);
+    assert.equal(auditPost(`/api/${path}`, cases), false);
   }
-  assert.equal(seen.size, 0);
-  rejects(() => checkBrowserMinimums([command.id], seen), 'missing-browser-operation commands/list');
-  assert.equal(auditPost('/api/commands/list', cases, seen), true);
-  assert.deepEqual([...seen], [command.id]);
-  rejects(() => checkBrowserMinimums([command.id, 'settings/describe'], seen), 'missing-browser-operation settings/describe');
-  rejects(() => checkBrowserMinimums([command.id], new Set()), 'missing-browser-operation commands/list');
+});
+
+const origin = 'http://localhost:3100';
+const shell = () => ({ url: () => `${origin}/` });
+const missing = `missing-browser-operation ${command.id}`;
+
+function exchange(frame, options = {}) {
+  const url = `${origin}/api/${command.id}`;
+  const request = {
+    frame: () => frame,
+    isNavigationRequest: () => false,
+    url: () => url,
+    method: () => 'POST',
+    redirectedFrom: () => null,
+    postDataJSON: () => ({ type: 'client-request', method: command.id, rpcId: 'one', ...options.sent }),
+    response: async () => response,
+    ...options.request,
+  };
+  const response = {
+    request: () => request,
+    url: () => url,
+    status: () => 200,
+    headers: () => ({ 'content-type': 'application/json; charset=utf-8' }),
+    finished: async () => null,
+    json: async () => ({ type: 'server-response', rpcId: 'one', result: { ok: true }, ...options.received }),
+    ...options.response,
+  };
+  return { request, response };
+}
+
+test('attempted but unsuccessful calls never satisfy a browser minimum, including valid-looking failures', async () => {
+  const frame = shell();
+  const audit = createBrowserEvidence(origin, frame, [command.id]);
+  audit.navigated(frame);
+  for (const options of [
+    { request: { method: () => 'GET' } },
+    { request: { url: () => `${origin}/api/${command.id}?alias` } },
+    { request: { url: () => `https://elsewhere.invalid/api/${command.id}` } },
+    { request: { redirectedFrom: () => ({}) } },
+    { response: { url: () => `${origin}/api/other/list` } },
+    { response: { headers: () => ({ 'content-type': 'text/plain' }) } },
+    { response: { headers: () => ({ 'content-type': 'application/json', location: '/' }) } },
+    { response: { status: () => 403 } },
+    { response: { finished: async () => new Error('aborted') } },
+    { response: { json: async () => JSON.parse('[') } },
+    { sent: { type: 'server-response' } },
+    { sent: { method: 'other/list' } },
+    { sent: { rpcId: ' ' }, received: { rpcId: ' ' } },
+    { received: { rpcId: 'two' } },
+    { received: { type: 'client-request' } },
+    { received: { result: { ok: false } } },
+    { received: { result: { ok: 'true' } } },
+    { received: { result: { ok: true, error: {} } } },
+  ]) {
+    const { request, response } = exchange(frame, options);
+    audit.start(request);
+    await assert.rejects(rpcValue(response, origin, command.id));
+  }
+  for (const response of [async () => null, async () => { throw new Error('network'); },
+    async () => exchange(frame).response]) {
+    audit.start(exchange(frame, { request: { response } }).request);
+  }
+  await audit.settle();
+  rejects(audit.finish, missing);
+  const later = exchange(frame);
+  audit.start(later.request);
+  await audit.settle();
+  assert.equal(await rpcValue(later.response, origin, command.id), undefined);
+  audit.finish();
+});
+
+test('request-start enrollment excludes other tabs, roles and responses crossing a document boundary', async () => {
+  const primary = shell();
+  const peer = shell();
+  const owner = createBrowserEvidence(origin, primary, [command.id]);
+  const reader = createBrowserEvidence(origin, peer, [command.id]);
+  owner.start(exchange(primary).request);
+  owner.navigated(primary);
+  reader.navigated(peer);
+  owner.start(exchange(peer).request);
+  reader.start(exchange(primary).request);
+  const reading = Promise.withResolvers();
+  const body = Promise.withResolvers();
+  const stale = exchange(primary, { response: { json() {
+    reading.resolve();
+    return body.promise;
+  } } });
+  owner.start(stale.request);
+  await reading.promise;
+  owner.start({ frame: () => primary, isNavigationRequest: () => true });
+  owner.start(exchange(primary).request);
+  owner.navigated(primary);
+  body.resolve({ type: 'server-response', rpcId: 'one', result: { ok: true } });
+  await owner.settle();
+  rejects(owner.finish, missing);
+  const current = exchange(primary, { received: { result: { ok: true, value: 0 } } });
+  owner.start(current.request);
+  await owner.settle();
+  assert.equal(await rpcValue(current.response, origin, command.id), 0);
+  owner.finish();
+  await reader.settle();
+  rejects(reader.finish, missing);
 });
 
 const roles = [
@@ -378,6 +473,7 @@ test('invalid or dangling reviews, evidence and scenario keys fail closed withou
     { state: 'context' }, { state: 'unbound', origin: 'src' }, { parameters: [agent, agent] },
     { parameters: [['agentId', 'json', 'agent']] }, { evidence: { kind: 'source', reference: 'directory:1' } },
     { evidence: { kind: 'packed', reference: '' } }, { evidence: { kind: 'other', reference: 'directory' } },
+    { evidence: { kind: 'focused', reference: ' ' } }, { blocker: null, evidence: null },
   ]) invalid([...clear, row('catalog/read', changes)]);
   invalid([...clear, { ...outside('catalog/read', 'withdrawn'), service: 'catalog' }]);
   invalid([{ ...command, parameters: [['agentId', 'json', null]] }, ...clear.slice(1)]);

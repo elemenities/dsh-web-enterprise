@@ -1,8 +1,9 @@
 const sequences = new Map([
   ['admin', ['login', 'logout']],
   ['outsider', ['login', 'logout']],
+  ['outsider-peer', ['reload']],
   ['owner', ['login', 'logout']],
-  ['reader', ['login', 'reload', 'reload', 'logout']],
+  ['reader', ['login', 'reload', 'reload', 'reload', 'logout']],
   ['new member', ['login', 'reload', 'logout', 'login', 'logout']],
 ])
 const boot = ['document', 'session', 'dist', 'plugin']

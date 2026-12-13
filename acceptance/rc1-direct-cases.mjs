@@ -2,7 +2,7 @@
 export const directCases = [
   {
     id: 'login', kind: 'exact', path: '/login', auth: 'anonymous', responder: 'handler',
-    evidence: 'auth-local.js:1856 — guest form, escaping, method and signed-in redirect', blockers: ['login-method'],
+    evidence: 'mountAuthHttp — escaped POST form with scripting disabled, empty 405 and GET/HEAD redirect', blockers: [],
   },
   {
     id: 'desktop-apps', kind: 'exact', path: '/open-in-app/apps', auth: 'required', responder: 'handler',
@@ -14,7 +14,7 @@ export const directCases = [
   },
   {
     id: 'auth', kind: 'prefix', path: '/api/auth', auth: 'anonymous', responder: 'handler',
-    evidence: 'auth-local.js:1856 — session lifecycle, JSON errors and second authority check', blockers: ['sensitive-cache'],
+    evidence: 'mountAuthHttp — private no-store on session lifecycle, errors and second authority check', blockers: [],
   },
   {
     id: 'api', kind: 'prefix', path: '/api', auth: 'required', responder: 'handler',
@@ -26,12 +26,12 @@ export const directCases = [
   },
   {
     id: 'plugins', kind: 'prefix', path: '/plugins', auth: 'anonymous', responder: 'resource',
-    evidence: 'client/modules/src/index.ts:1319 — bootstrap combo script delivery', blockers: ['anonymous-content'],
+    evidence: 'checkSignedIn and checkInvalidated — authenticated combo and map, private scripts, logout and stale refusals', blockers: [],
   },
   {
     id: 'frontend', kind: 'fallback', path: null, auth: 'dynamic', responder: 'resource',
-    evidence: 'frontend-static/src/index.ts:131 — protected shell and guest dist validator',
-    blockers: ['sensitive-cache', 'anonymous-content'],
+    evidence: 'checkGuest, checkScript and carrier lifecycle — authenticated shell and dist, private GET/HEAD/304 and withdrawal',
+    blockers: [],
   },
   {
     id: 'mux', kind: 'upgrade', path: '/api/remote.mux', auth: 'required', responder: 'handler',

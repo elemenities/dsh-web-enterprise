@@ -69,7 +69,6 @@ export async function collectRun(events, files, packed = false) {
 const boots = ['admission', 'without-access', 'seeded', 'registrations', 'restart'];
 const contexts = ['admin', 'outsider', 'owner', 'reader', 'new member'];
 const cacheKeys = ['login', 'session', 'shell'];
-const cacheClasses = ['absent', 'no-store', 'private', 'other'];
 export const captureNames = Object.freeze(['admin', 'picker', 'reader', 'revoked-reader', 'settings', 'plugins', 'commands']);
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 
@@ -101,11 +100,24 @@ function captureHashes(captures) {
   return hashes;
 }
 
+// Test and pack the same snapshot. Require exact membership, not a few
+// entrypoints that could still resolve undeclared files from the checkout.
+export function validatePack(pack, sources) {
+  const expected = new Set(['package.json', 'README.md', 'cordis.patch.yml', ...sources]);
+  const required = ['lib/index.js', 'lib/client.js', ...['auth-local', 'api-enterprise-remotes',
+    'connection-enterprise', 'session-access', 'ui-enterprise'].map(name => `lib/host/${name}.js`)];
+  if (pack?.name !== '@duiba/dsh-web-enterprise' || !integrity(pack.integrity) ||
+      !/^[\w.-]+\.tgz$/.test(pack.filename) || !Array.isArray(pack.files) ||
+      !required.every(path => expected.has(path)) || !sources.some(path => path.startsWith('src/')) ||
+      !sources.every(path => /^(?:lib|src)\/(?!.*(?:^|\/)(?:node_modules|test|acceptance)\/)[\w./-]+\.(?:js|ts|tsx|css)$/.test(path)) ||
+      !pack.files.every(file => expected.delete(file?.path)) || expected.size) throw new Error('invalid-package');
+}
+
 export function validateReceipt(receipt) {
   try {
     if (!exactKeys(receipt, ['integrity', 'runtime', 'profile', 'cache', 'boots', 'contexts', 'captures']) ||
         !integrity(receipt.integrity) || !digest(receipt.runtime) || !digest(receipt.profile) ||
-        !exactKeys(receipt.cache, cacheKeys) || !cacheKeys.every(key => cacheClasses.includes(receipt.cache[key])) ||
+        !exactKeys(receipt.cache, cacheKeys) || !cacheKeys.every(key => receipt.cache[key] === 'no-store') ||
         !sequence(receipt.boots, boots) || !sequence(receipt.contexts, contexts)) throw new Error();
     captureHashes(receipt.captures);
   } catch {
