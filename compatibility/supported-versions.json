@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "observedAt": "2026-12-14",
+  "product": {
+    "repository": "https://github.com/elemenities/dsh-web-enterprise",
+    "package": "@duiba/dsh-web-enterprise",
+    "packageVersion": "0.1.0-rc.5",
+    "branch": "main",
+    "headCommit": "ac9fef81d65e667ccf66967ed3608f1a0da2a911",
+    "headMatchesOriginMain": true,
+    "dirtyTrackedPaths": [],
+    "untrackedAtBaseline": [
+      ".agents/prompts/milestones/",
+      "RC1_ACCEPTANCE_PLAN.md",
+      "docs/analysis/2026-12-14-repository-and-milestones.md"
+    ],
+    "engineDeclared": ">=0.2.2-rc.5 <0.4.0",
+    "lockfile": null,
+    "inventory": {
+      "method": "docs/analysis/INITIAL-DISCOVERY.md#inventory",
+      "packageInputs": { "files": 82, "sha256": "bf0ce2186113e6545acd05bdc64cb6d12c215ee1f88052b049dae357b0a8458a" },
+      "verificationInputs": { "files": 117, "sha256": "e46775b72ff43a2e3b2abc722a5212a9d711c53480f113161b053ff8ba25b2f4" }
+    }
+  },
+  "enterpriseParent": {
+    "repository": "https://github.com/Chammoon/dsh-web-enterprise",
+    "observedTip": "380c7f06317119e2bbfe8c7908931e8032f86bf7",
+    "mergeBaseWithHead": "380c7f06317119e2bbfe8c7908931e8032f86bf7"
+  },
+  "historicalBaseline": {
+    "runtimeUpstream": "https://github.com/deepseek-ai/deepseek-harness",
+    "tag": "dsh-v0.3.0-rc.1",
+    "tagCommit": "bb6cdc38265d7e445b9ae6e18ff025cc918a9b87"
+  },
+  "observedInstallation": {
+    "node": "26.1.0",
+    "cliPackage": "@deepseek-ai/dsh",
+    "cliPackageVersion": "0.3.0-rc.1",
+    "cliNodeRange": "^24.22.3 || >=26.13.1",
+    "nodeSatisfiesCli": false,
+    "checkoutResolvablePeers": 0,
+    "declaredPeers": 26,
+    "profileVerified": false
+  },
+  "candidate": {
+    "runtime": "0.3.0-rc.1",
+    "tagCommit": "bb6cdc38265d7e445b9ae6e18ff025cc918a9b87",
+    "node": "26.13.1",
+    "profile": "web",
+    "milestone": "M21.E",
+    "runtimeLockSha256": "0aabba825851ee5c640a1e8d4729129a9101e74743080d53be03739c8ba564ea",
+    "profileLockSha256": "6f009e46ed436463d88e9f5b71626f100116727b02719da32b42de5405f5293e",
+    "packedPluginIntegrity": "sha512-QPn3Nemfbcba8t102QlJ0jpEqHSBRVY047U5lufK4J1xOx7/+Qxsgaw1HEK43kNHR68WHRu7/yvnW+vHhIF13Q==",
+    "verifiedPackages": [
+      "@deepseek-ai/dsh@0.3.0-rc.1",
+      "@deepseek-ai/dsh-base@0.3.0-rc.1",
+      "@deepseek-ai/dsh-web-app@0.3.0-rc.1",
+      "@deepseek-ai/cordis@4.2.0",
+      "@deepseek-ai/cordis-plugin-loader@1.2.0",
+      "@deepseek-ai/schemastery@3.20.0"
+    ],
+    "loadedPeerCount": 26,
+    "loadedCordisIdentities": 1,
+    "status": "HOLD",
+    "policyHolds": ["account-callback", "mcp-callback"]
+  },
+  "acceptedPair": null,
+  "evidence": [
+    "docs/analysis/INITIAL-DISCOVERY.md",
+    "docs/analysis/2026-12-14-repository-and-milestones.md",
+    "docs/verification/M21.md"
+  ],
+  "limitations": [
+    "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
+    "The peer probe uses the supported launcher, not standalone pnpm resolution. The profile lock embeds a disposable absolute path.",
+    "The M21.E regression completed under two callback policy holds; this is not a supported pairing.",
+    "Bundled-code provenance, reproducible builds and rollback rehearsal are unresolved."
+  ],
+  "rollback": {
+    "referenceCommit": "ac9fef81d65e667ccf66967ed3608f1a0da2a911",
+    "verifiedArtifact": null,
+    "rehearsed": false
+  }
+}

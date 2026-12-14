@@ -1,0 +1,14 @@
+# Explicit OMP --config overlay only; not a project or global default.
+enabledModels:
+  - litellm/basalt/Zorro-ThinkCap-35B-A3B-NVFP4
+modelRoles:
+  default: litellm/basalt/Zorro-ThinkCap-35B-A3B-NVFP4
+task:
+  maxConcurrency: 2
+  maxRecursionDepth: 1
+  agentModelOverrides:
+    scout: litellm/basalt/Zorro-ThinkCap-35B-A3B-NVFP4
+    sonic: litellm/basalt/Zorro-ThinkCap-35B-A3B-NVFP4
+    task: litellm/basalt/Zorro-ThinkCap-35B-A3B-NVFP4
+    reviewer: litellm/basalt/Zorro-ThinkCap-35B-A3B-NVFP4
+    security-reviewer: litellm/basalt/Zorro-ThinkCap-35B-A3B-NVFP4

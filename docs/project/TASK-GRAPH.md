@@ -1,0 +1,18 @@
+# Task graph — one approved checkpoint per handoff
+
+[Dispatch protocol](../../.agents/prompts/milestones/RUN.md) · [Milestone exits](ROADMAP.md). Sizes are relative, not dates. A link opens only that milestone. Future work is proposed, not authorized. Unless noted, use letter order within each packet.
+
+| Packet | Owner · size | Depends on | Checkpoints and status |
+|---|---|---|---|
+| [M21](../../.agents/prompts/milestones/M21.md) | Basalt lead + independent reviewers · M | Fork snapshot | A provenance, B feature map/threat model/ADR, C offline checks and D resume state reviewed. See [evidence and delegation](../verification/M21.md). |
+| [M21.E](../../.agents/prompts/milestones/M21.md) | Release + human reviewer · M | A–D, explicit download/install approval and disposable Linux x64 | [HOLD (2)](../verification/M21.md): 318 focused, packed five boots/five contexts, terminal review recorded. Two callback holds → M22. |
+| [M22](../../.agents/prompts/milestones/M22.md) | Security + carrier · L | Reviewed M21 baseline; E required for packed closure | A callbacks and B identity may overlap after policy freeze. C explicit authority. D integrate, egress and independent retest. |
+| [M23](../../.agents/prompts/milestones/M23.md) | Build + plugin owners · L | Reviewed M21 baseline; reviewed M22 for integration | A characterize → B one typed helper → C Host/browser parity → D profile + CI → E cutover gate. |
+| [M24](../../.agents/prompts/milestones/M24.md) | Runtime + data + security · L | M22 and M23 | A transport experiment → B sandbox and C migration in parallel → D first-send safety. |
+| [M25](../../.agents/prompts/milestones/M25.md) | Identity + API + UI + QA · L | M24 | A identity and contracts → B API, C SSE and D browser with exclusive owners → E real two-user journey. |
+| [M26](../../.agents/prompts/milestones/M26.md) | Runtime + project owners · L | M25 | A permission fixtures → B Standard and C project storage in parallel → D integrated UX. |
+| [M27](../../.agents/prompts/milestones/M27.md) | Privacy + runtime · L | M25, independent of M26 | A sink register → B ephemeral execution and C expiry UX → D marker audit. |
+| [M28](../../.agents/prompts/milestones/M28.md) | Admin + UX + operations · L | M25 and each enabled M26/M27 branch | A scoped roles → B quotas/audit and C UI → D integration review. |
+| [M29](../../.agents/prompts/milestones/M29.md) | Release + independent QA/security · L | Prior evidence or proven exclusions | A immutable inputs → B restore and C separate maintenance rehearsals → D decision. No deployment. |
+
+One integration owner at a time for the patch, manifest, locks, contracts, migrations and shared tests. Coordinate M22 changes with the M23 reference before cutover. No automatic advance on a successful worker report.

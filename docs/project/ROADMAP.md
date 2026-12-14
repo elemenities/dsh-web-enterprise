@@ -1,0 +1,17 @@
+# Roadmap — M21–M29
+
+Use the [task graph](TASK-GRAPH.md) to open one checkpoint and the [dispatch protocol](../../.agents/prompts/milestones/RUN.md) to hand it off. A milestone closes on evidence, not on code landing. No skipped security gate is permission for exposure.
+
+| ID | Phase | Outcome (target) | Exit condition | Status |
+|---|---|---|---|---|
+| M21 | 0 | Freeze and replay the actual baseline: provenance, feature map, threat model, ADR-001, compatibility manifest, offline register evidence, resume state | A–D reviewed; E needs a completed attended regression. HOLD closes discovery only; ERROR stays open. | [Discovery complete; HOLD (2)](../verification/M21.md) |
+| M22 | 0A | Contain remaining ingress: resolve or disable both OAuth callbacks; RPC default-deny; bootstrap/TLS/cookie hardening; egress containment; rerun packed negatives | FORK-05/06/07 + independent security review, no unresolved holds; local GO ≠ enterprise authorization | proposed |
+| M23 | 1 | Recover the build: typed source separate from `lib`, pinned toolchain, two clean equivalent builds, packed parity, resolved attribution, supported enterprise profile | parity + rollback package proven before any cutover | proposed |
+| M24 | 1–2 | Prove isolation and recovery: SDK-vs-native worker experiment; tenant/identity mapping; idempotent migration dry run + rollback | SEC-08 + FORK-08 evidence before data cutover | proposed |
+| M25 | 2 | Personal Chat end to end: OIDC, scoped RBAC, independent SPA, draft→send→stream→resume for two isolated users | CHAT/UX-C/API gates; admin without content | proposed |
+| M26 | 3 | Agent and Projects: independent grants, managed project files, concurrent writers | AGENT/PROJ/ROLE-05 gates | proposed |
+| M27 | 4 | Temporary Chat: separate retention, sink sweep after TTL/crash | TMP-01–08, ROLE-04, UX-C08 | proposed |
+| M28 | 5 | Enterprise management and UX: scoped admin, audit, quotas, accessibility, bounded benchmarks | UI-03/04/05, ROLE-10/11 | proposed |
+| M29 | 6 | Release and upgrade rehearsal: immutable artifact, CI, backup/restore + rollback, support matrix | all applicable gates re-run; explicit scoped human approval | proposed |
+
+**Ordering:** M21 baseline → M22 ∥ M23 (one owner integrates patch/manifest) → M22 before M23 cutover → M24 → M25 → M26 ∥ M27 → M28 → M29. M24's contract study may start early; no migration/cutover/exposure follows from a prototype.
