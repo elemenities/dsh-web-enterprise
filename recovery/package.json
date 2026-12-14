@@ -1,0 +1,17 @@
+{
+  "name": "@duiba/web-enterprise-recovery",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@11.13.0",
+  "engines": { "node": "26.13.1" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "verify": "bash verify.sh"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3",
+    "zod": "4.4.3"
+  }
+}

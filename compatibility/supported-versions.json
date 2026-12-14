@@ -74,22 +74,40 @@
     "profileLockSha256": "93732ee4ddbc03d410f3c4c7b6f9c03eb7e62b7d8d821a2c2e565ccfb83183ef",
     "packedPluginIntegrity": "sha512-PYy9xWn1TpjCrF3tt1IBm9fsa06ECRE1gOW6oOwW7sK/YjXg8WBljYplaVZeKnZ35DiwXYMzO8hEWeDasDZYEA=="
   },
+  "sourceRecovery": {
+    "milestone": "M23",
+    "branch": "milestones/m21-m29",
+    "referenceCommit": "e3af57591cbadf5fd79ddaa59067db6f7caa04a7",
+    "authoritativeTree": "lib",
+    "candidateTree": "recovery",
+    "buildLockSha256": "a641b63ddfe0880e873677ee1c9ef07b8e5003780a2081d926f0f891de48c2c2",
+    "toolchain": { "node": "26.13.1", "npm": "11.13.0", "typescript": "6.0.3", "esbuild": "0.28.2", "browserZod": "4.4.3" },
+    "profile": "enterprise",
+    "cleanIdenticalPacks": 2,
+    "packedPluginIntegrity": "sha512-nsS+S25wYGEOlwRRuVPPhPHJhF+X2NXAHIiaseFsr4Wm854Ls4qs2toNGD7/mpDUbx+K6imj0nmW6Gus7PGC3w==",
+    "machineRegression": "PASS",
+    "attendedReview": "PENDING",
+    "openGates": ["FORK-02", "FORK-04", "SEC-12"],
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
     "docs/analysis/2026-12-14-repository-and-milestones.md",
     "docs/verification/M21.md",
-    "docs/verification/M22.md"
+    "docs/verification/M22.md",
+    "docs/verification/M23.md"
   ],
   "limitations": [
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
     "The peer probe uses the supported launcher, not standalone pnpm resolution. The profile lock embeds a disposable absolute path.",
     "M21.E held two callbacks. M22 withdrew both providers in the tested profile; this is not a supported pairing.",
-    "Bundled-code provenance, reproducible builds and rollback rehearsal are unresolved."
+    "M23 machine parity and synthetic profile rollback passed. Attended review, bundled-code provenance and trusted activation remain open."
   ],
   "rollback": {
-    "referenceCommit": "ac9fef81d65e667ccf66967ed3608f1a0da2a911",
-    "verifiedArtifact": null,
-    "rehearsed": false
+    "referenceCommit": "e3af57591cbadf5fd79ddaa59067db6f7caa04a7",
+    "verifiedArtifact": "sha512-PYy9xWn1TpjCrF3tt1IBm9fsa06ECRE1gOW6oOwW7sK/YjXg8WBljYplaVZeKnZ35DiwXYMzO8hEWeDasDZYEA==",
+    "rehearsed": true,
+    "scope": "Isolated enterprise profile swap over retained synthetic data only"
   }
 }

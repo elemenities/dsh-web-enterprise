@@ -1,0 +1,631 @@
+import { SessionAccessService } from "../../core/session-access.js";
+import { isAbsolute, join } from "node:path";
+import { Service } from "@deepseek-ai/cordis";
+import { sessionAccessDomainSpec } from "./domain.js";
+import { mkdir } from "node:fs/promises";
+import { nonemptyId } from "../stream-access.js";
+
+/** Enterprise Personal Workspace and group-shared Session authorization. */
+const EMPTY_DIRECTORY = {
+	groupsOf: () => [],
+	allGroups: () => [],
+};
+
+const PERSONAL_SCOPE_ID = "personal";
+
+function scopeIdOf(record) {
+	if ("kind" in record) return record.kind === "personal" ? PERSONAL_SCOPE_ID : record.groupId;
+	return record.visibility === "personal-private" ? PERSONAL_SCOPE_ID : record.groupId;
+}
+
+function ownershipTicket(ownerId, scopeId) {
+	return Object.freeze(
+		scopeId === PERSONAL_SCOPE_ID
+			? { ownerId, visibility: "personal-private" }
+			: { ownerId, visibility: "group-shared", groupId: scopeId },
+	);
+}
+
+function isAdministrator(principal) {
+	return principal.roles.some((role) => String(role) === "admin");
+}
+
+/** Local persistent Provider for private user Workspaces and shared group Workspaces. */
+class EnterpriseSessionAccessService extends SessionAccessService {
+	config;
+	static inject = ["storageDomain", "auth", "authDirectory", "workspaceRegistry"];
+	domain;
+	sessions;
+	workspaces;
+	directory = EMPTY_DIRECTORY;
+	provisioning = new Map();
+	ownershipWrites = new Map();
+	workspaceWrites = new Map();
+	preparedUsers = new Set();
+	workspaceCreations = new Map();
+	constructor(ctx, config) {
+		super(ctx);
+		this.config = config;
+		if (!isAbsolute(config.personalWorkspaceRoot))
+			throw new Error("session-access: personalWorkspaceRoot must be an absolute path");
+	}
+	/**
+	 * Install current user and group reads from the authentication provider.
+	 * @param resolver - current users, memberships, and complete group reads.
+	 */
+	setDirectoryResolver(resolver) {
+		this.directory = resolver;
+	}
+	async [Service.init]() {
+		this.domain = await this.ctx.storageDomain.open(sessionAccessDomainSpec);
+		this.ctx.effect(
+			() => () => {
+				this.domain.close();
+			},
+			"session-access.domainClose",
+		);
+		this.sessions = this.domain.table("session_owners");
+		this.workspaces = this.domain.table("workspace_access");
+	}
+	/**
+	 * Ensure one user has exactly one registered Personal Workspace.
+	 * @param userId - immutable authentication user id.
+	 * @returns the existing or newly provisioned Personal Workspace.
+	 */
+	ensurePersonalWorkspace(userId) {
+		const pending = this.provisioning.get(userId);
+		if (pending !== undefined) return pending;
+		const operation = this.provisionPersonalWorkspace(userId).finally(() => {
+			this.provisioning.delete(userId);
+		});
+		this.provisioning.set(userId, operation);
+		return operation;
+	}
+	async provisionPersonalWorkspace(userId) {
+		const owned = [...this.workspaces.entries()].filter(
+			([, record]) => record.kind === "personal" && record.ownerId === userId,
+		);
+		if (owned.length > 1)
+			throw new Error(
+				`[personal-workspace-conflict] User '${userId}' has more than one Personal Workspace.`,
+			);
+		const path = join(this.config.personalWorkspaceRoot, encodeURIComponent(userId));
+		await mkdir(path, {
+			recursive: true,
+			mode: 448,
+		});
+		const registry = this.workspaceRegistry();
+		const existingWorkspace = await registry.resolveByPath(path);
+		const workspace = existingWorkspace ?? (await registry.create(path, "Personal Workspace"));
+		return this.withWorkspaceAssignment(workspace.id, existingWorkspace === undefined, () =>
+			this.assignPersonalWorkspace(workspace, userId, owned),
+		);
+	}
+	// Different users can resolve the same directory while an assignment is
+	// being persisted. Serialize comparison, write and rollback by native ID.
+	async withWorkspaceAssignment(workspaceId, created, assign) {
+		const prior = this.workspaceWrites.get(workspaceId);
+		const { promise, resolve } = Promise.withResolvers();
+		this.workspaceWrites.set(workspaceId, promise);
+		try {
+			if (prior) await prior;
+			if (!this.workspaceRegistry().get(workspaceId))
+				throw new Error("[workspace-not-found] The Workspace no longer exists.");
+			return await assign();
+		} catch (error) {
+			if (created && !this.workspaces.get(workspaceId)) {
+				try {
+					await this.workspaceRegistry().delete(workspaceId);
+				} catch (rollbackError) {
+					throw new AggregateError(
+						[error, rollbackError],
+						"Workspace assignment and registry rollback both failed",
+					);
+				}
+			}
+			throw error;
+		} finally {
+			if (this.workspaceWrites.get(workspaceId) === promise) this.workspaceWrites.delete(workspaceId);
+			resolve();
+		}
+	}
+	async assignPersonalWorkspace(workspace, userId, owned) {
+		const prior = this.workspaces.get(workspace.id);
+		if (prior !== undefined) {
+			if (prior.kind !== "personal" || prior.ownerId !== userId)
+				throw new Error(
+					"[personal-workspace-conflict] The Personal Workspace path is assigned to another scope.",
+				);
+			if (owned[0] !== undefined && owned[0][0] !== workspace.id)
+				throw new Error(
+					`[personal-workspace-conflict] User '${userId}' has more than one Personal Workspace.`,
+				);
+			await this.adoptPersonalSessions(workspace.id, userId);
+			return {
+				workspaceId: workspace.id,
+				scopeId: PERSONAL_SCOPE_ID,
+				readOnly: false,
+			};
+		}
+		if (owned[0] !== undefined)
+			throw new Error(
+				`[personal-workspace-conflict] User '${userId}' has a Personal Workspace at another path.`,
+			);
+		await this.workspaces.put(workspace.id, {
+			kind: "personal",
+			ownerId: userId,
+			assignedAt: new Date().toISOString(),
+		});
+		await this.adoptPersonalSessions(workspace.id, userId);
+		return {
+			workspaceId: workspace.id,
+			scopeId: PERSONAL_SCOPE_ID,
+			readOnly: false,
+		};
+	}
+	/** Provision and reconcile visible Personal Workspaces before projection. */
+	async prepareWorkspaceList(principal) {
+		if (this.preparedUsers.has(principal.userId)) return;
+		await this.ensurePersonalWorkspace(principal.userId);
+		this.preparedUsers.add(principal.userId);
+	}
+	/**
+	 * Assign a new Workspace to exactly one group. Existing assignments are immutable.
+	 * @param principal - member assigning the Workspace.
+	 * @param workspaceId - Workspace registry id.
+	 * @param scopeId - permanent group scope identifier.
+	 * @returns the caller-visible group projection.
+	 */
+	async assignWorkspace(principal, workspaceId, scopeId) {
+		if (isAdministrator(principal))
+			throw new Error("[workspace-read-only] Administrators may only audit group Workspaces.");
+		if (scopeId === PERSONAL_SCOPE_ID)
+			throw new Error("[workspace-read-only] The Personal Workspace is provisioned automatically.");
+		const groupId = scopeId;
+		const existing = this.workspaces.get(workspaceId);
+		if (existing !== undefined) {
+			if (existing.kind !== "group" || existing.groupId !== groupId)
+				throw new Error("[workspace-group-conflict] A Workspace cannot move between access scopes.");
+			return this.workspaceView(principal, workspaceId, existing);
+		}
+		this.requireVisibleGroup(principal, groupId);
+		await this.workspaces.put(workspaceId, {
+			kind: "group",
+			groupId: String(groupId),
+			assignedAt: new Date().toISOString(),
+			assignedBy: principal.userId,
+		});
+		return {
+			workspaceId,
+			scopeId: String(groupId),
+			readOnly: false,
+		};
+	}
+	/**
+	 * Remove a group assignment after its Workspace registry record is deleted.
+	 * @param workspaceId - removed Workspace registry id.
+	 */
+	async removeWorkspace(workspaceId) {
+		if (this.workspaces.get(workspaceId)?.kind === "personal")
+			throw new Error("[personal-workspace-fixed] A Personal Workspace cannot be removed.");
+		await this.workspaces.delete(workspaceId);
+	}
+	/**
+	 * Resolve one Workspace when it is visible to the principal.
+	 * @param principal - viewing principal.
+	 * @param workspaceId - Workspace registry id.
+	 * @returns its access projection, or `undefined` when hidden.
+	 */
+	visibleWorkspace(principal, workspaceId) {
+		const record = this.workspaces.get(workspaceId);
+		if (record === undefined) return undefined;
+		try {
+			return this.workspaceView(principal, workspaceId, record);
+		} catch {
+			return;
+		}
+	}
+	/**
+	 * List the principal's visible Workspace assignments in caller order.
+	 * @param principal - viewing principal.
+	 * @param workspaceIds - candidate Workspace ids.
+	 * @returns visible Personal and Group Workspace projections.
+	 */
+	filterWorkspaces(principal, workspaceIds) {
+		const groups = isAdministrator(principal)
+			? this.directory.allGroups()
+			: this.directory.groupsOf(principal.userId);
+		const byId = new Map(groups.map((group) => [String(group.groupId), group]));
+		const out = [];
+		for (const workspaceId of workspaceIds) {
+			const record = this.workspaces.get(workspaceId);
+			if (record?.kind === "personal") {
+				if (record.ownerId === principal.userId)
+					out.push({
+						workspaceId,
+						scopeId: PERSONAL_SCOPE_ID,
+						readOnly: false,
+					});
+				continue;
+			}
+			const group = record === undefined ? undefined : byId.get(record.groupId);
+			if (record === undefined || group === undefined) continue;
+			out.push({
+				workspaceId,
+				scopeId: String(group.groupId),
+				readOnly: isAdministrator(principal),
+			});
+		}
+		return out;
+	}
+	/**
+	 * List every group the principal may select, including groups with no Workspace.
+	 * @param principal - viewing principal.
+	 * @returns visible groups with caller-specific read-only status.
+	 */
+	workspaceScopes(principal) {
+		const administrator = isAdministrator(principal);
+		return [
+			{
+				scopeId: PERSONAL_SCOPE_ID,
+				label: "Personal Workspace",
+				readOnly: false,
+			},
+			...(administrator ? this.directory.allGroups() : this.directory.groupsOf(principal.userId)).map(
+				(group) => ({
+					scopeId: String(group.groupId),
+					label: group.name,
+					readOnly: administrator,
+				}),
+			),
+		];
+	}
+	/**
+	 * List the group scopes in which the principal may create a Workspace.
+	 * @param principal - acting principal.
+	 * @returns writable group scopes; Personal and administrator audit scopes are excluded.
+	 */
+	workspaceCreationScopes(principal) {
+		return this.workspaceScopes(principal).filter((scope) =>
+			this.canCreateWorkspace(principal, scope.scopeId),
+		);
+	}
+	currentWorkspaceCreation(userId) {
+		const pending = this.workspaceCreations.get(userId);
+		if (pending?.state === "ready" && Date.now() >= pending.replaceAfter) {
+			this.workspaceCreations.delete(userId);
+			return;
+		}
+		return pending;
+	}
+	/**
+	 * Reserve one group for the next standard `workspace.create` request.
+	 * @param principal - acting principal.
+	 * @param scopeId - target group scope.
+	 */
+	beginWorkspaceCreation(principal, scopeId) {
+		if (!this.canCreateWorkspace(principal, scopeId))
+			throw new Error("[workspace-read-only] Select a writable group for this Workspace.");
+		if (this.currentWorkspaceCreation(principal.userId)) {
+			throw new Error("[workspace-create-in-progress] Another Workspace creation is already in progress.");
+		}
+		this.workspaceCreations.set(principal.userId, {
+			scopeId,
+			reservation: principal.workspaceReservation,
+			replaceAfter: Date.now() + 5 * 60_000,
+			state: "ready",
+		});
+	}
+	/**
+	 * Admit one Workspace create and make its reservation single-flight.
+	 * @param principal - acting principal.
+	 * @param scopeId - explicit group scope from a compatible client, or absent to use the reserved UI choice.
+	 * @returns whether the request owns a valid creation reservation.
+	 */
+	admitWorkspaceCreation(principal, scopeId) {
+		const pending = this.currentWorkspaceCreation(principal.userId);
+		if (scopeId !== undefined) {
+			if (pending || !this.canCreateWorkspace(principal, scopeId)) return false;
+			this.workspaceCreations.set(principal.userId, {
+				scopeId,
+				caller: principal,
+				state: "dispatching",
+			});
+			return true;
+		}
+		if (pending?.state !== "ready" || pending.reservation !== principal.workspaceReservation) return false;
+		if (!this.canCreateWorkspace(principal, pending.scopeId)) {
+			this.workspaceCreations.delete(principal.userId);
+			return false;
+		}
+		pending.caller = principal;
+		pending.state = "dispatching";
+		return true;
+	}
+	/**
+	 * Assign a successfully created Workspace to its reserved group.
+	 * @param principal - acting principal.
+	 * @param workspaceId - created or idempotently resolved Workspace id.
+	 * @param created - whether the standard registry created the record in this request.
+	 * @returns the caller-visible group projection.
+	 */
+	async completeWorkspaceCreation(principal, workspaceId, created) {
+		const pending = this.workspaceCreations.get(principal.userId);
+		if (pending?.state !== "dispatching" || pending.caller !== principal)
+			throw new Error(
+				"[workspace-create-reservation-missing] Workspace creation has no active group reservation.",
+			);
+		try {
+			return await this.withWorkspaceAssignment(workspaceId, created, () =>
+				this.assignWorkspace(principal, workspaceId, pending.scopeId),
+			);
+		} finally {
+			this.failWorkspaceCreation(principal);
+		}
+	}
+	/** A late picker cancellation must never tear down another attempt or an active dispatch. */
+	cancelWorkspaceCreation(principal) {
+		const pending = this.currentWorkspaceCreation(principal.userId);
+		if (pending?.state === "ready" && pending.reservation === principal.workspaceReservation) {
+			this.workspaceCreations.delete(principal.userId);
+		}
+	}
+	/** Only the carrier that admitted a create may release a failed dispatch. */
+	failWorkspaceCreation(principal) {
+		const pending = this.workspaceCreations.get(principal.userId);
+		if (pending?.state === "dispatching" && pending.caller === principal)
+			this.workspaceCreations.delete(principal.userId);
+	}
+	/**
+	 * Check whether a non-administrator member may create a Workspace in one group.
+	 * @param principal - acting principal.
+	 * @param scopeId - target group scope identifier.
+	 * @returns whether creation is allowed.
+	 */
+	canCreateWorkspace(principal, scopeId) {
+		if (isAdministrator(principal) || scopeId === PERSONAL_SCOPE_ID) return false;
+		try {
+			this.requireVisibleGroup(principal, scopeId);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+	/**
+	 * Check whether the principal may change group Workspace registry metadata.
+	 * @param principal - acting principal.
+	 * @param workspaceId - target Workspace.
+	 * @returns whether the principal owns the assigned group.
+	 */
+	canManageWorkspace(principal, workspaceId) {
+		const record = this.workspaces.get(workspaceId);
+		if (record?.kind !== "group" || isAdministrator(principal)) return false;
+		return (
+			this.directory
+				.groupsOf(principal.userId)
+				.find((candidate) => String(candidate.groupId) === record.groupId)?.ownerId === principal.userId
+		);
+	}
+	/** A named create may change a reusable blank Session before the gateway returns. */
+	async authorizeNamedCreation(principal, workspace, sessionId) {
+		const registry = this.workspaceRegistry();
+		const denial = {
+			code: "not-session-owner",
+			message: "This Session cannot be reused in the selected Workspace.",
+		};
+		if (!nonemptyId(sessionId)) return denial;
+		const existing = this.sessions.get(sessionId);
+		if (existing !== undefined) {
+			if (
+				scopeIdOf(existing) !== workspace.scopeId ||
+				!this.canWrite(principal, sessionId) ||
+				!registry.get(workspace.workspaceId)?.sessionIds.includes(sessionId)
+			)
+				return denial;
+			return;
+		}
+		// Absence from the enterprise ledger alone is not proof of a new ID.
+		const live = this.ctx.get("sessions");
+		const persistence = this.ctx.get("sessionPersistence");
+		if (
+			!live ||
+			!persistence ||
+			live.get(sessionId) ||
+			registry.archivedSessionIds.includes(sessionId) ||
+			registry.list().some((row) => row.sessionIds.includes(sessionId))
+		)
+			return denial;
+		try {
+			if (await persistence.stat(sessionId)) return denial;
+		} catch {
+			return { code: "session-unavailable", message: "Cannot verify Session ownership." };
+		}
+		const current = this.visibleWorkspace(principal, workspace.workspaceId);
+		if (!current || current.readOnly || current.scopeId !== workspace.scopeId) return denial;
+	}
+	/** Snapshot only the immutable attribution; a ticket is never a live read or write grant. */
+	prepareCreation(principal, workspaceId) {
+		const workspace = this.visibleWorkspace(principal, workspaceId);
+		if (!workspace || workspace.readOnly) return;
+		return ownershipTicket(principal.userId, workspace.scopeId);
+	}
+	prepareFork(principal, sourceSessionId) {
+		if (!this.canWrite(principal, sourceSessionId)) return;
+		return ownershipTicket(principal.userId, scopeIdOf(this.sessions.get(sourceSessionId)));
+	}
+	async commitOwnership(ticket, sessionId) {
+		// Native creation has already succeeded. Membership may have changed;
+		// serialize only the ledger comparison and write for this returned ID.
+		const pending = this.ownershipWrites.get(sessionId);
+		if (pending) await pending;
+		const existing = this.sessions.get(sessionId);
+		if (existing) {
+			if (
+				existing.ownerId !== ticket.ownerId ||
+				existing.visibility !== ticket.visibility ||
+				existing.groupId !== ticket.groupId
+			) {
+				throw new Error("[session-access-conflict] The Session already has different access ownership.");
+			}
+			return;
+		}
+		const operation = this.sessions
+			.put(sessionId, { ...ticket, createdAt: new Date().toISOString() })
+			.finally(() => this.ownershipWrites.delete(sessionId));
+		this.ownershipWrites.set(sessionId, operation);
+		await operation;
+	}
+	/**
+	 * Check whether one principal can see one Session.
+	 * @param principal - viewing principal; `undefined` fails closed.
+	 * @param sessionId - target Session.
+	 * @returns whether the Session is visible.
+	 */
+	canRead(principal, sessionId) {
+		if (principal === undefined) return false;
+		const record = this.sessions.get(sessionId);
+		if (record === undefined) return false;
+		if (record.visibility === "personal-private") return record.ownerId === principal.userId;
+		if (isAdministrator(principal)) return true;
+		return this.directory.groupsOf(principal.userId).some((group) => String(group.groupId) === record.groupId);
+	}
+	/**
+	 * Check whether one principal is the Session's sole writer.
+	 * @param principal - acting principal; `undefined` fails closed.
+	 * @param sessionId - target Session.
+	 * @returns whether the principal may mutate it.
+	 */
+	canWrite(principal, sessionId) {
+		if (principal === undefined) return false;
+		const record = this.sessions.get(sessionId);
+		if (record === undefined || record.ownerId !== principal.userId) return false;
+		if (record.visibility === "personal-private") return true;
+		if (isAdministrator(principal)) return false;
+		return this.directory.groupsOf(principal.userId).some((group) => String(group.groupId) === record.groupId);
+	}
+	/** Resolve the generic Consumer projection for one visible Session. */
+	sessionFields(principal, sessionId) {
+		const record = this.sessions.get(sessionId);
+		if (record === undefined || !this.canRead(principal, sessionId)) return undefined;
+		return {
+			scopeId: scopeIdOf(record),
+			writable: this.canWrite(principal, sessionId),
+		};
+	}
+	/**
+	 * Build group-shared library rows visible to one principal.
+	 * @param principal - member or read-all administrator.
+	 * @param sessions - titles and update times keyed by Session id.
+	 * @param nameOf - display-name resolver for creator ids.
+	 * @returns visible shared rows ordered by most recent update.
+	 */
+	libraryRows(principal, sessions, nameOf) {
+		const administrator = isAdministrator(principal);
+		const membership = new Set(
+			this.directory.groupsOf(principal.userId).map((group) => String(group.groupId)),
+		);
+		const groupNames = new Map(this.directory.allGroups().map((group) => [String(group.groupId), group.name]));
+		const rows = [];
+		for (const [sessionId, summary] of sessions) {
+			const record = this.sessions.get(sessionId);
+			if (record?.visibility !== "group-shared") continue;
+			if (!administrator && !membership.has(record.groupId)) continue;
+			rows.push({
+				sessionId,
+				title: summary.title,
+				updatedAt: summary.updatedAt,
+				ownerName: nameOf(record.ownerId),
+				groupId: record.groupId,
+				groupName: groupNames.get(record.groupId) ?? record.groupId,
+			});
+		}
+		return rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+	}
+	/**
+	 * Read one Session's fixed ownership record without granting write access.
+	 * @param sessionId - target Session.
+	 * @returns the ownership view, or `undefined` when unrecorded.
+	 */
+	shareView(sessionId) {
+		const record = this.sessions.get(sessionId);
+		if (record === undefined) return undefined;
+		return this.sessionView(undefined, sessionId, record);
+	}
+	/**
+	 * List the creator's group Sessions still visible to this principal.
+	 */
+	myShares(principal) {
+		const out = [];
+		for (const [sessionId, record] of this.sessions.entries()) {
+			if (
+				record.ownerId !== principal.userId ||
+				record.visibility !== "group-shared" ||
+				!this.canRead(principal, sessionId)
+			)
+				continue;
+			out.push(this.sessionView(principal, sessionId, record));
+		}
+		return out;
+	}
+	workspaceView(principal, workspaceId, record) {
+		if (record.kind === "personal") {
+			if (record.ownerId !== principal.userId)
+				throw new Error("[workspace-not-readable] This Personal Workspace belongs to another account.");
+			return {
+				workspaceId,
+				scopeId: PERSONAL_SCOPE_ID,
+				readOnly: false,
+			};
+		}
+		const group = this.requireVisibleGroup(principal, record.groupId);
+		return {
+			workspaceId,
+			scopeId: String(group.groupId),
+			readOnly: isAdministrator(principal),
+		};
+	}
+	requireVisibleGroup(principal, groupId) {
+		const group = (
+			isAdministrator(principal) ? this.directory.allGroups() : this.directory.groupsOf(principal.userId)
+		).find((candidate) => candidate.groupId === groupId);
+		if (group === undefined)
+			throw new Error("[group-not-readable] The selected group is not available to this account.");
+		return group;
+	}
+	sessionView(principal, sessionId, record) {
+		const writable = principal !== undefined && this.canWrite(principal, sessionId);
+		return record.visibility === "personal-private"
+			? {
+					sessionId,
+					ownerId: record.ownerId,
+					visibility: record.visibility,
+					writable,
+				}
+			: {
+					sessionId,
+					ownerId: record.ownerId,
+					groupId: record.groupId,
+					visibility: record.visibility,
+					writable,
+				};
+	}
+	/** Assign unrecorded Sessions that the Workspace registry accounts to one Personal Workspace. */
+	async adoptPersonalSessions(workspaceId, ownerId) {
+		const workspace = this.workspaceRegistry().get(workspaceId);
+		if (workspace === undefined)
+			throw new Error(
+				`[personal-workspace-conflict] Personal Workspace '${workspaceId}' is missing from the registry.`,
+			);
+		for (const sessionId of workspace.sessionIds) {
+			if (this.sessions.get(sessionId) !== undefined) continue;
+			await this.commitOwnership(ownershipTicket(ownerId, PERSONAL_SCOPE_ID), sessionId);
+		}
+	}
+	workspaceRegistry() {
+		const registry = this.ctx.get("workspaceRegistry");
+		if (registry === undefined) throw new Error("session-access: workspaceRegistry is unavailable");
+		return registry;
+	}
+}
+
+export { EnterpriseSessionAccessService };

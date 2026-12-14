@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+[[ $# -eq 0 || ( $# -eq 1 && $1 == --attended && -t 0 ) ]]
+[[ $(uname -sm) == 'Linux x86_64' ]]
+reference=e3af57591cbadf5fd79ddaa59067db6f7caa04a7
+root=$(mktemp -d /tmp/dsh-recovery.XXXXXXXXXX)
+trap 'rm -rf -- "$root"' EXIT
+mkdir -p "$root"/{home,dsh,agents,config,data,cache,state,tmp,pnpm,work,runtime/{reference/package,a,b}}
+git archive "$reference" -- lib src README.md package.json cordis.patch.yml | tar xf - -C "$root/runtime/reference/package"
+(
+  cd "$root/runtime/reference/package"
+  find lib src package.json README.md cordis.patch.yml -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | grep '^da0d5df907187206408700a5c9608db757a58fd858d51159d411e780b19656ea '
+)
+# Only the launcher and npm are inherited. Never run against the caller's home.
+node_dir=$(dirname "$(node -p 'process.execPath')")
+npm_dir=$(dirname "$(type -P npm)")
+env -i HOME="$root/home" DSH_HOME="$root/dsh" DSH_AGENTS_HOME="$root/agents" DSH_TELEMETRY_DISABLED=1 \
+  XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state" XDG_CACHE_HOME="$root/cache" \
+  TMPDIR="$root/tmp" npm_config_cache="$root/cache/npm" PNPM_HOME="$root/pnpm" PLAYWRIGHT_BROWSERS_PATH="$root/browsers" \
+  ROOT="$root" PATH="$npm_dir:$node_dir:/usr/bin:/bin" CLI="$root/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" \
+  PLUGIN="$root/runtime/check" RC1_CHROMIUM="$root/chrome/chrome-linux/chrome" bash -euo pipefail <<'CHECK'
+repo=$PWD
+cd "$ROOT/work"
+opts=(--ignore-scripts --no-audit --no-fund)
+npm install "${opts[@]}" --prefix "$ROOT/node" --save-exact node-linux-x64@26.13.1 npm@11.13.0
+node <<'TOOLS'
+const { packages } = require(process.env.ROOT + '/node/package-lock.json');
+const assert = require('node:assert/strict');
+assert.equal(packages['node_modules/node-linux-x64'].integrity, 'sha512-PCkqT4dt05O59VMEPf1K1gG5wNuTom335o1D+603YoLJ/sZvofq3CzKZKmaaNjAImwYtBQH7twPwXYM0nViCXQ==');
+assert.equal(packages['node_modules/npm'].integrity, 'sha512-cRmhaghDWA1lFgl3Ug4/VxDJdPBK/U+tNtnrl9kXunFqhWw1x4xL5txkNn7qzPuVfvXOmXyjHpMwsuk2uisbkg==');
+TOOLS
+export PATH="$ROOT/node/node_modules/node-linux-x64/bin:$ROOT/node/node_modules/.bin:$PATH"
+[[ $(node --version) == v26.13.1 && $(npm --version) == 11.13.0 ]]
+cd "$ROOT/runtime"
+npm install "${opts[@]}" --package-lock-only --save-exact @deepseek-ai/dsh@0.3.0-rc.1 pnpm@11.28.5 ws@8.21.3 playwright@1.56.1
+printf '%s  package-lock.json\n' 0aabba825851ee5c640a1e8d4729129a9101e74743080d53be03739c8ba564ea | sha256sum -c -
+npm ci "${opts[@]}"
+export PATH="$ROOT/runtime/node_modules/.bin:$PATH"
+for id in a b; do
+  mkdir -p "$id/source/recovery"
+  cp -R "$repo"/{package.json,README.md,cordis.patch.yml,src} "$id/source/"
+  cp -R "$repo"/recovery/{package*.json,tsconfig.json,build.mjs,DeepSeek.LICENSE,host,browser,core,index.ts} "$id/source/recovery/"
+  (cd "$id/source/recovery" && npm ci "${opts[@]}" && npm run build -- "$ROOT/runtime/$id/package")
+done
+artifacts=()
+for id in reference a b; do
+  (cd "$id/package" && npm pack --ignore-scripts --json --pack-destination .. > ../pack.json)
+  artifacts+=("$PWD/$id/$(node -p "require('./$id/pack.json')[0].filename")")
+done
+cmp "${artifacts[1]}" "${artifacts[2]}"
+diff -qr a/package b/package
+for id in reference a; do
+  cp -R "$repo"/{acceptance,test} "$id/package/"
+done
+node "$repo/recovery/compare.mjs" reference/package a/package reference/pack.json a/pack.json a/source/recovery
+for id in reference a; do
+  (cd "$id/package" && node --test --test-reporter=spec test/{admission,auth-smoke,smoke,stream-access,fetch-access,unary-coverage,direct-coverage,release-gate}.test.mjs > ../focused.log) || {
+    grep -E '^✖|^test at|Error:' "$id/focused.log" | head -30; exit 1;
+  }
+  tail -9 "$id/focused.log"
+  grep -qx 'ℹ skipped 0' "$id/focused.log"
+done
+node "$repo/recovery/profile.mjs" "${artifacts[@]}"
+cp -R a/package "$PLUGIN"
+cd "$PLUGIN"
+node acceptance/rc1-unary-release.mjs
+node acceptance/rc1-direct-release.mjs
+curl -fsSL https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1194/chromium-linux.zip -o "$ROOT/tmp/chromium.zip"
+printf '%s  %s\n' 5ad70cf662e7090354edbe84e1a01ac531fd217f37f5001f0d2efbe0d152b396 "$ROOT/tmp/chromium.zip" | sha256sum -c -
+unzip -q "$ROOT/tmp/chromium.zip" -d "$ROOT/chrome"
+node --test --test-reporter=spec acceptance/rc1.mjs
+CHECK
+if [[ ${1-} == --attended ]]; then
+  cd "$root/runtime/check"
+  bash acceptance/rc1-release.sh
+fi
