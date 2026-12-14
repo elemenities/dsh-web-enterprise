@@ -14,7 +14,8 @@ export class Rooms {
   #active = new Map();
   #closing = new Set();
   #closed = false;
-  constructor({ policy, identities, audit }) {
+  constructor({ policy, identities, audit, operations }) {
+    this.operations = operations;
     this.policy = policy;
     this.identities = identities;
     this.audit = audit;
@@ -68,6 +69,7 @@ export class Rooms {
     const ttl = this.policy.ttlMs;
     const room = { id: randomUUID(), owner: p.user, tenant: p.tenant, login: p.csrf, who,
       expiresAt: Date.now() + ttl, deadline: performance.now() + ttl, receipts: new Map(), ready: false };
+    room.releaseWorker = this.operations?.reserve(p.tenant, 'worker');
     this.#active.set(room.id, room);
     room.watch = setInterval(() => { try { this.#check(room); } catch { /* revoked synchronously */ } }, 100);
     room.opening = this.#allocate(room, uid);
@@ -105,6 +107,7 @@ export class Rooms {
         if (room.view.status === 'completed' && room.busy && !room.flushing) {
           room.flushing = true;
           room.call('flush').then(() => {
+            room.releaseTurn?.();
             room.busy = false;
             room.flushing = false;
           }, () => this.#end(room, 'failed'));
@@ -127,6 +130,7 @@ export class Rooms {
     }
     requireThat(!room.busy, 409, 'busy');
     requireThat(room.receipts.size < 12, 429, 'turn_limit');
+    room.releaseTurn = this.operations?.reserve(room.tenant, 'turn');
     room.receipts.set(key, digest);
     room.busy = true;
     room.view.begin(randomUUID());
@@ -189,6 +193,8 @@ export class Rooms {
         await delay(100);
       }
     }
+    room.releaseTurn?.();
+    room.releaseWorker?.();
     try { this.audit(randomUUID(), room, 'temporary.end', status); }
     catch { this.#closed = true; }
   }

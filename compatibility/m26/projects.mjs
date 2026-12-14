@@ -7,7 +7,8 @@ import { Vault } from './vault.mjs';
 // one project share one DSH store; registry and session writes never overlap.
 export class Projects {
   #busy = new Set();
-  constructor(db, supervisor) {
+  constructor(db, supervisor, operations) {
+    this.operations = operations;
     this.db = db;
     this.supervisor = supervisor;
     db.exec(`CREATE TABLE IF NOT EXISTS projects (
@@ -88,10 +89,12 @@ export class Projects {
     const p = who();
     authorizeProject(p, 'create');
     const release = this.fence(`registration:${p.user}`);
+    let releaseQuota;
     try {
       const used = this.db.prepare(`SELECT (SELECT count(*) FROM projects WHERE owner=?) +
         (SELECT count(*) FROM registry_changes WHERE owner=? AND action='register') AS n`).get(p.user, p.user);
       requireThat(used.n < 8, 429, 'project_limit');
+      releaseQuota = this.operations?.reserve(p.tenant, 'worker');
       const id = randomUUID();
       const { store } = this.supervisor.allocate(p, randomUUID(), id);
       const created = await this.#manage(who, { id, store }, 'register', { name });
@@ -103,13 +106,15 @@ export class Projects {
         this.db.prepare('INSERT INTO project_members VALUES (?,?)').run(id, p.user);
       });
       return { id };
-    } finally { release(); }
+    } finally { releaseQuota?.(); release(); }
   }
   async change(who, id, input) {
     const row = this.get(who(), id, 'manage');
     const release = this.fence(id);
+    let releaseQuota;
     try {
       requireThat(row.workspace, 409, 'unregistered');
+      if (input.unregister || input.name) releaseQuota = this.operations?.reserve(row.tenant, 'worker');
       if (input.unregister) {
         requireThat(row.archived, 409, 'archive_first');
         const result = await this.#manage(who, row, 'unregister');
@@ -121,6 +126,6 @@ export class Projects {
       } else {
         this.db.prepare('UPDATE projects SET archived=?, revision=revision+1 WHERE id=?').run(Number(input.archived), id);
       }
-    } finally { release(); }
+    } finally { releaseQuota?.(); release(); }
   }
 }

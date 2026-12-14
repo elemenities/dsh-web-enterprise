@@ -65,8 +65,9 @@ function channel(worker, row, check) {
 export class Chat {
   #active = new Map();
   #reads = new Map();
-  constructor({ db, path, supervisor, audit, timeoutMs }) {
-    this.projects = new Projects(db, supervisor);
+  constructor({ db, path, supervisor, audit, timeoutMs, operations }) {
+    this.operations = operations;
+    this.projects = new Projects(db, supervisor, operations);
     this.catalog = new Catalog(db, this.projects);
     this.timeoutMs = timeoutMs;
     this.first = new FirstSend(path);
@@ -95,27 +96,30 @@ export class Chat {
     const request = { tenant: principal.tenant, user: principal.user, token: input.key, text: input.text };
     if (project) requireThat(!project.archived && project.workspace, 409, 'project_closed');
     const personalChat = !project && input.mode === 'chat';
-    let row = existing;
-    if (!row) {
-      let id, native;
-      if (personalChat) {
-        this.first.expire();
-        const reserved = this.first.reserve(request);
-        requireThat(reserved.phase === 'reserved', 409, 'uncertain');
-        id = reserved.conversation;
-        native = reserved.native;
-      } else {
-        id = randomUUID();
-        native = randomUUID();
-      }
-      const store = project?.store ?? this.supervisor.allocate(principal, native).store;
-      row = { ...scope, id, native, store, workspace: project?.workspace };
-    }
+    const releaseQuota = this.operations?.reserve(principal.tenant, 'both');
+    let row, release;
     const attempt = randomUUID();
-    const release = project ? this.projects.fence(project.id) : undefined;
-    try { this.catalog.claim(principal, row.id, input.key, digest, attempt); }
-    catch (error) { release?.(); throw error; }
-    const run = { row, attempt, request, input, requestId, first: !target, personalChat, release,
+    try {
+      row = existing;
+      if (!row) {
+        let id, native;
+        if (personalChat) {
+          this.first.expire();
+          const reserved = this.first.reserve(request);
+          requireThat(reserved.phase === 'reserved', 409, 'uncertain');
+          id = reserved.conversation;
+          native = reserved.native;
+        } else {
+          id = randomUUID();
+          native = randomUUID();
+        }
+        const store = project?.store ?? this.supervisor.allocate(principal, native).store;
+        row = { ...scope, id, native, store, workspace: project?.workspace };
+      }
+      release = project ? this.projects.fence(project.id) : undefined;
+      this.catalog.claim(principal, row.id, input.key, digest, attempt);
+    } catch (error) { release?.(); releaseQuota?.(); throw error; }
+    const run = { row, attempt, request, input, requestId, first: !target, personalChat, release, releaseQuota,
       save: !!project && projectRights(principal, project).upload,
       view: new Projection(row.native, attempt, row.mode),
       check: () => {
@@ -262,6 +266,7 @@ export class Chat {
       } finally {
         this.#active.delete(row.id);
         run.release?.();
+        run.releaseQuota?.();
       }
     }
   }
@@ -285,6 +290,11 @@ export class Chat {
     return result;
   }
   async #cold(who, row, action) {
+    const release = this.operations?.reserve(row.tenant, 'worker');
+    try { return await this.#replayCold(who, row, action); }
+    finally { release?.(); }
+  }
+  async #replayCold(who, row, action) {
     const worker = await this.supervisor.find(who(), row).launch({ session: row.native, mode: row.mode, workspace: row.workspace });
     try {
       const view = new Projection(row.native, this.catalog.lastAttempt(row.id), row.mode);

@@ -7,13 +7,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Chat } from './chat.mjs';
 import { Identity } from './identity.mjs';
 import { Rooms } from '../m27/rooms.mjs';
+import { Management } from '../m28/management.mjs';
+import { Operations } from '../m28/operations.mjs';
 import { oidc } from './oidc.mjs';
 import { answer, base, capabilities, checked, empty, Failure, id, listing, localLogin, membership,
   projectChange, projectGrants, projectName, requireThat, send, update, upload } from './contract.mjs';
 
 const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
   ['/projects.js', ['projects.js', 'text/javascript']], ['/temporary.js', ['temporary.js', 'text/javascript']],
-  ['/style.css', ['style.css', 'text/css']]]);
+  ['/admin.js', ['admin.js', 'text/javascript']], ['/admin.css', ['admin.css', 'text/css']],
+  ['/contributions.js', ['contributions.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
 const temporaryMessage = send.omit({ project: true });
 const resources = new Map([
   ['GET history', 'history'], ['GET events', 'events'], ['POST messages', 'send'], ['POST cancel', 'cancel'],
@@ -92,9 +95,12 @@ export async function apply(ctx, config) {
   function audit(requestId, row, action, outcome) {
     insert.run(Date.now(), requestId, row?.tenant ?? null, row?.owner ?? null, row?.id ?? null, action, outcome);
   }
-  const chat = new Chat({ db, path, supervisor, audit, timeoutMs: config.timeoutMs });
+  const management = config.management && new Management(db, config.management, now);
+  const operations = management && new Operations(management);
+  directory.management = management;
+  const chat = new Chat({ db, path, supervisor, audit, timeoutMs: config.timeoutMs, operations });
   const { projects } = chat;
-  const rooms = new Rooms({ policy: config.temporary, identities: supervisor.identities, audit });
+  const rooms = new Rooms({ policy: config.temporary, identities: supervisor.identities, audit, operations });
   let origin, identity, streams = 0;
   const server = createServer({ ...tls, requestTimeout: 10_000, headersTimeout: 5000, maxHeaderSize: 8192 }, async (req, res) => {
     const requestId = randomUUID();
@@ -147,6 +153,12 @@ export async function apply(ctx, config) {
       };
       const principal = who();
       actor = { tenant: principal.tenant, owner: principal.user };
+      const cleanup = req.method === 'POST' && (route === '/logout' || /^\/conversations\/[^/]+\/cancel$/.test(route)) ||
+        req.method === 'DELETE' && /^\/temporary\/[^/]+$/.test(route);
+      if (operations && !cleanup) {
+        operations.admit(principal);
+        if (write) audit(requestId, actor, 'write', 'admitted');
+      }
       // No prompt body is parsed on the temporary path until the caller
       // has a live, attested worker. Admission accepts an empty object only.
       const temp = config.temporary && /^\/temporary(?:\/([^/]+)(?:\/(messages|events))?)?$/.exec(route);
@@ -171,6 +183,40 @@ export async function apply(ctx, config) {
       } else if (route === '/capabilities' && !write) {
         operation = 'capabilities';
         value = capabilities(principal, rooms.available);
+        if (management) Object.assign(value, management.capabilities(principal));
+      } else if (management && route === '/preferences' && (!write || req.method === 'POST')) {
+        operation = write ? 'preferences.change' : 'preferences.read';
+        value = management.preferences(principal, input);
+      } else if (management && route.startsWith('/admin/')) {
+        operation = 'admin';
+        if (route === '/admin/policy' && !write) {
+          operation = 'policy.read';
+          value = management.policy(principal);
+        } else if (route === '/admin/preview' && req.method === 'POST') {
+          operation = 'policy.preview';
+          value = management.preview(principal, input);
+          for (const item of value.access) {
+            const grants = directory.preview(principal.tenant, item.subject, item.grants);
+            if (!config.extended) {
+              for (const grant of [...projectGrants, 'agent', 'tool:note']) grants.delete(grant);
+            }
+            item.grants = [...grants].sort();
+            const rights = capabilities({ grants }, rooms.available);
+            item.features = ['personalChat', 'personalAgent', 'projects', 'temporaryChat'].filter(key => rights[key]);
+          }
+        } else if (route === '/admin/apply' && req.method === 'POST') {
+          operation = 'policy.apply';
+          value = management.apply(who(), input, (action, version) => {
+            audit(requestId, { ...actor, id: `revision:${version}` }, action, 'ok');
+          });
+          return reply(res, value);
+        } else if (route === '/admin/audit' && !write) {
+          operation = 'audit.read';
+          value = operations.audit(principal);
+        } else if (route === '/admin/health' && !write) {
+          operation = 'health.read';
+          value = operations.health(principal);
+        } else throw new Failure(404, 'not_found');
       } else if (route === '/models' && !write) {
         operation = 'models';
         value = { models: capabilities(principal, rooms.available).models };
@@ -281,7 +327,11 @@ export async function apply(ctx, config) {
     } catch (error) {
       const fault = error instanceof Failure ? error : new Failure(503, 'unavailable');
       try { audit(requestId, { ...actor, id: resource }, operation, fault.code); }
-      catch { res.destroy(); return; }
+      catch {
+        if (res.headersSent) res.destroy();
+        else reply(res, { version: 1, code: 'unavailable', requestId }, 503);
+        return;
+      }
       if (res.headersSent) { res.destroy(); return; }
       reply(res, { version: 1, code: fault.code, requestId }, fault.status);
     }

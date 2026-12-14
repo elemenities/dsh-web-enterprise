@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Stillroom</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="admin.css">
 </head>
 <body data-view="signed-out">
   <a class="skip" href="#transcript">Skip to conversation</a>
@@ -38,6 +39,7 @@
         <p id="history-empty" class="history-empty" hidden>No conversations yet</p>
         <button id="load-more" class="btn btn-quiet load-more" type="button" hidden>Load more</button>
       </nav>
+      <div id="account-actions"></div>
       <div class="sidebar-foot">
         <span id="user-name" class="user-name"></span>
         <button id="sign-out" class="btn btn-quiet" type="button">Sign out</button>
@@ -94,6 +96,21 @@
       <a class="btn btn-primary" href="/api/v1/login">Sign in</a>
     </form>
   </div>
+  <dialog id="panel" aria-labelledby="panel-title">
+    <header><h2 id="panel-title"></h2><button id="panel-close" class="btn" type="button">Close</button></header>
+    <div id="panel-body"></div>
+  </dialog>
+  <template id="appearance-form">
+    <form class="appearance">
+      <label>Theme <select name="theme" class="model">
+        <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select></label>
+      <label><input name="simple" type="checkbox"> Simplify navigation to personal Chat</label>
+      <p>This changes only your layout, not your access or history.</p>
+      <div role="alert"></div>
+      <button class="btn btn-primary">Save appearance</button>
+    </form>
+  </template>
   <dialog id="room" aria-labelledby="room-title"></dialog>
   <dialog id="interaction" aria-labelledby="question">
     <h2 id="question"></h2>

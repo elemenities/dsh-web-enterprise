@@ -1,6 +1,9 @@
 // Stillroom client. Private lab build; no storage of grants or credentials.
 import { projectPanel } from './projects.js';
 import { temporaryUI } from './temporary.js';
+import { contributions } from './contributions.js';
+const shell = contributions();
+let refreshTimer;
 const api = '/api/v1';
 const $ = (id) => document.getElementById(id);
 const el = $('transcript');
@@ -134,7 +137,13 @@ function renderSnapshot(snap) {
   $('stop').hidden = !running || !state.mine;
   $('send').hidden = running;
   renderMode();
-  renderInteraction(snap);
+  if (snap.pending || snap.tool) {
+    if (state.mode !== 'standard' || (snap.pending && !['question', 'approval'].includes(snap.pending.kind)) ||
+        !shell.render('note', snap)) {
+      denied();
+      return;
+    }
+  } else renderInteraction(snap);
   if (snap.status === 'aborted') banner('Stopped. You can send another message.');
   if (snap.status === 'failed') banner('This turn could not be verified. Start a new chat.', 'error');
   refreshComposer();
@@ -172,6 +181,8 @@ function openEvents(id) {
 
 /* ---------- denied ---------- */
 function clearPrivateState() {
+  clearInterval(refreshTimer);
+  shell.reset();
   temporary.reset();
   closeEvents();
   navigation++; listVersion++;
@@ -224,8 +235,10 @@ function refreshHistory() { loadHistory(true); }
 function renderList() {
   const ul = $('history-list');
   ul.textContent = '';
-  for (const item of state.list.items) ul.append(historyRow(item));
-  $('history-empty').hidden = state.list.items.length > 0;
+  for (const item of state.list.items) {
+    if (!simple() || item.mode !== 'standard') ul.append(historyRow(item));
+  }
+  $('history-empty').hidden = !!ul.childElementCount;
   $('load-more').hidden = !state.list.next;
 }
 
@@ -346,7 +359,8 @@ async function openConversation({ id, title, archived, mode = 'chat', mine = tru
 
 /* ---------- explicit scope and mode ---------- */
 const modeLabel = mode => mode === 'standard' ? 'Agent' : 'Chat';
-const modes = () => state.project?.modes ?? state.caps?.modes ?? [];
+const simple = () => state.caps?.preferences?.simple && state.caps.personalChat;
+const modes = () => state.project?.modes ?? (simple() ? ['chat'] : state.caps?.modes ?? []);
 
 function renderMode() {
   const locked = !!state.currentId;
@@ -562,7 +576,9 @@ function closeNav() {
 }
 $('menu').addEventListener('click', () => (document.body.dataset.nav === 'open' ? closeNav() : openNav()));
 $('scrim').addEventListener('click', closeNav);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNav(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !document.querySelector('dialog[open]')) closeNav();
+});
 
 /* ---------- static controls ---------- */
 $('new-chat').addEventListener('click', newChat);
@@ -584,6 +600,31 @@ $('search').addEventListener('input', (e) => {
   searchTimer = setTimeout(() => { state.list.q = e.target.value.trim(); loadHistory(true); }, 220);
 });
 
+function applyPreferences(next) {
+  const changed = state.caps.preferences.simple !== next.simple;
+  state.caps.preferences = next;
+  document.documentElement.dataset.theme = next.theme;
+  $('projects').hidden = !state.caps.projects || simple();
+  if (changed && !state.busy) {
+    if (simple() && (state.project || state.mode === 'standard')) newChat();
+    else { renderMode(); renderList(); refreshComposer(); }
+  }
+}
+
+async function refreshAccess() {
+  if (!state.caps?.preferences || !navigator.onLine) return;
+  const current = state.caps;
+  try {
+    const updated = await call('GET', '/capabilities');
+    if (state.caps === current && updated.preferences && !state.busy) applyPreferences(updated.preferences);
+  } catch {
+    if (state.caps === current) banner('Unable to refresh access. Reconnecting…', 'error');
+  }
+}
+window.addEventListener('offline', () => banner('Offline. Reconnect to continue.', 'error'));
+window.addEventListener('online', () => { banner(''); refreshAccess(); });
+window.addEventListener('pageshow', event => { if (event.persisted) refreshAccess(); });
+
 /* ---------- boot ---------- */
 async function boot() {
   let me;
@@ -597,6 +638,18 @@ async function boot() {
   document.body.dataset.view = 'signed-in';
   document.querySelector('.app').removeAttribute('aria-hidden');
   $('user-name').textContent = me.name;
+  shell.enable(caps, call, applyPreferences, renderInteraction);
+  if (caps.preferences) {
+    applyPreferences(caps.preferences);
+    refreshTimer = setInterval(refreshAccess, 5000);
+  }
+  if (!caps.modes.length && !caps.projects && !caps.temporaryChat && (caps.administration || caps.audit || caps.operations)) {
+    for (const id of ['composer', 'history', 'archive-toggle', 'new-chat']) $(id).hidden = true;
+    $('chat-title').textContent = 'Tenant operations';
+    welcome.querySelector('h2').textContent = 'Manage your tenant';
+    welcome.querySelector('p').textContent = 'Open the sidebar to review authorized settings. This account has no conversation access.';
+    return;
+  }
   if (!caps.modes.length && !caps.projects && !caps.temporaryChat) {
     $('new-chat').disabled = true;
     denied();
@@ -619,7 +672,7 @@ async function boot() {
     welcome.querySelector('p').textContent = 'Choose Temporary Chat to begin. Persistent history is unavailable.';
   }
   if (caps.projects) {
-    $('projects').hidden = false;
+    $('projects').hidden = !!simple();
     $('member-id').textContent = me.member;
     $('create-project').hidden = !caps.createProject;
     try { await loadProjects(); } catch (error) { if (state.caps) banner(error.message, 'error'); }

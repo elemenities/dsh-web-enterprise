@@ -14,18 +14,21 @@ export const scratch = () => mkdtempSync(join(process.env.M24_ROOT, 'work/person
 export const grant = { environmentEnabled: true, nativeChat: true, persistent: true,
   grants: ['chat', 'model:local', 'create', 'send', 'read', 'search', 'update', 'delete'] };
 
-export async function laboratory(t, { local, now, employees = [], timeoutMs = 15000, temporary } = {}) {
+export async function laboratory(t, { local, now, employees = [], timeoutMs = 15000, temporary, management } = {}) {
   const path = join(scratch(), 'catalog.sqlite');
   const secret = randomBytes(32).toString('base64url');
-  const provider = await startIssuer({ secret, tls, employees: employees.map(item => item.subject) });
+  const provider = await startIssuer({ secret, tls, employees: employees.map(item => item.subject),
+    operators: employees.filter(item => item.group === 'admins').map(item => item.subject) });
   const { issuer } = provider;
-  const directory = new Directory([
+  const entries = [
     ...employees.map(item => ({ ...item, issuer })),
     { ...grant, issuer, subject: 'alice', name: 'Alice', tenant: 'north', group: 'employees' },
     { ...grant, issuer, subject: 'bob', name: 'Bob', tenant: 'south', group: 'employees' },
     { ...grant, issuer, subject: 'admin', name: 'Admin', tenant: 'north', group: 'admins', adminApproved: true },
     ...(local ? [{ ...grant, issuer: 'local', subject: 'alice', name: 'Local user', tenant: 'north', group: 'local' }] : []),
-  ]);
+  ];
+  const directory = new Directory(management ? entries.map(entry => ({ nativeStandard: true, managedProjects: true,
+    temporary: !!temporary, ...entry })) : entries);
   const supervisor = new Supervisor(t, new Map([['north', 41001], ['south', 41002]]));
   const lab = { provider, directory, supervisor, path };
   let context;
@@ -37,7 +40,7 @@ export async function laboratory(t, { local, now, employees = [], timeoutMs = 15
     await lab.stop();
     context = new Context();
     await context.plugin(apply, { path, provider, secret, tls, local, directory, supervisor, now, extended, timeoutMs, temporary,
-      ready: result => Object.assign(lab, result) });
+      management: management && { ...management, issuer }, ready: result => Object.assign(lab, result) });
   };
   t.after(async () => { await lab.stop(); await provider.close(); });
   await lab.restart();

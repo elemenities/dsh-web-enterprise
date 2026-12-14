@@ -132,6 +132,14 @@
     "verification": "bash compatibility/m25/verify.sh --temporary",
     "cutover": "BLOCKED"
   },
+  "privateManagementExperiment": {
+    "milestone": "M28",
+    "referenceCommit": "a7ef0518336b5acdd77a85ebaa7b9b0642b80e6f",
+    "extends": ["privateProjectExperiment", "privateTemporaryExperiment"],
+    "defaultEnabled": false,
+    "verification": "bash compatibility/m25/verify.sh --management",
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
@@ -143,7 +151,8 @@
     "docs/verification/M24.md",
     "docs/verification/M25.md",
     "docs/verification/M26.md",
-    "docs/verification/M27.md"
+    "docs/verification/M27.md",
+    "docs/verification/M28.md"
   ],
   "limitations": [
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
@@ -153,7 +162,8 @@
     "M24 is a private, network-disabled Chat experiment on synthetic stores, not a shipped adapter or a migration tool.",
     "M25 serves synthetic users on temporary loopback listeners only. No external issuer, live inference, host-restart guarantee or change to the shipped plugin.",
     "M26 is an opt-in lab extension with one supervisor. No arbitrary project paths, native file/instruction access, delegation, MCP, skills, automation or Temporary Chat.",
-    "M27 is a separate synthetic, local-only temporary Chat experiment. No temporary Standard, file access, real provider or assurance about host paging, external backups or user copies."
+    "M27 is a separate synthetic, local-only temporary Chat experiment. No temporary Standard, file access, real provider or assurance about host paging, external backups or user copies.",
+    "M28 is scoped to one disposable controller with synthetic identities and local-only model and note tool. No external connectors, distributed accounting, production audit guarantees or release authorization."
   ],
   "rollback": {
     "referenceCommit": "e3af57591cbadf5fd79ddaa59067db6f7caa04a7",

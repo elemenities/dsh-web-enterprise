@@ -22,11 +22,11 @@ const secretEq = (a, b) => {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 };
 
-export async function startIssuer({ origin, secret, tls, employees = [] }) {
+export async function startIssuer({ origin, secret, tls, employees = [], operators = [] }) {
   const subjects = { ...SUBJECTS };
   for (const sub of employees) {
     if (!/^[a-z]{1,16}$/.test(sub) || Object.hasOwn(subjects, sub)) throw new Error('invalid fixture');
-    subjects[sub] = { sub, groups: ['employees'] };
+    subjects[sub] = { sub, groups: [operators.includes(sub) ? 'admins' : 'employees'] };
   }
   const { key, cert } = tls;
   const { privateKey, publicKey } = await generateKeyPair('RS256');

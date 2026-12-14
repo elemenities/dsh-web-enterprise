@@ -17,6 +17,7 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
+::placeholder { color: var(--ink-soft); opacity: 1; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
@@ -254,6 +255,33 @@ dialog input { margin-top: .5rem; width: 100%; }
 #room .room-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 #room .btn { font-size: .9rem; padding: .55rem .75rem; }
 
+#account-actions { display: flex; flex-wrap: wrap; gap: .2rem; }
+#account-actions:empty { display: none; }
+#account-actions .btn { padding: .4rem .55rem; font-size: .88rem; }
+#panel { width: min(52rem, 95vw); max-height: 92dvh; padding: 0 1.1rem 1.1rem; }
+#panel header { position: sticky; top: 0; background: var(--card); z-index: 1; padding: .85rem 0;
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+#panel h2 { margin: 0; font-size: 1.4rem; }
+.appearance { display: grid; gap: 1rem; }
+.appearance p { color: var(--ink-soft); margin: 0; }
+#panel:has(.appearance) { width: min(26rem, 95vw); }
+:root[data-theme="dark"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] { color-scheme: dark; }
+}
+:root[data-theme] {
+  --linen: light-dark(#f6f1e7, #19231e); --linen-deep: light-dark(#efe7d8, #111a15);
+  --card: light-dark(#fffdf8, #24332b); --ink: light-dark(#2b2f2a, #f6f4ee);
+  --ink-soft: light-dark(#50594f, #ced8cf); --forest: light-dark(#2e5339, #a6e3b4);
+  --forest-deep: light-dark(#24422e, #c2efcf); --teal-soft: light-dark(#dfeceb, #324d42);
+  --danger: light-dark(#9c4632, #ffb5a5); --line: light-dark(#e2dacb, #587164);
+}
+:root[data-theme] :is(.btn-primary,.btn-send,.msg-user .msg-body,.skip,.msg-body pre) {
+  color: #fffdf8; background: #2e5339;
+}
+:root[data-theme] .btn:hover { background: var(--teal-soft); color: var(--forest-deep); }
+:root[data-theme] .banner[data-kind="error"] { background: var(--card); }
+.msg-user .msg-body a { color: inherit; text-decoration: underline; }
 /* ---------- mobile ---------- */
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }

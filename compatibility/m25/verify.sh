@@ -2,7 +2,7 @@
 source "$(dirname "$0")/../prepare-rc1.sh"
 lab="$root/runtime/lab"
 mkdir -p "$lab/reference/lib"
-cp -R compatibility/m24 compatibility/m25 compatibility/m26 compatibility/m27 "$lab/"
+cp -R compatibility/{m24,m25,m26,m27,m28} "$lab/"
 cp -R lib/core lib/host "$lab/reference/lib/"
 cp package.json "$lab/reference/"
 env -i HOME="$root/home" PATH="$(dirname "$node_bin"):$root/node/node_modules/.bin:$PATH" npm_config_cache="$root/cache" \
@@ -13,8 +13,9 @@ tests=("$lab"/m25/*.test.mjs)
 case ${1:-} in
   --projects) tests+=("$lab"/m26/*.test.mjs) ;;
   --temporary) tests+=("$lab"/m26/*.test.mjs "$lab"/m27/*.test.mjs) ;;
+  --management) tests+=("$lab"/m{26,27,28}/*.test.mjs) ;;
   '') ;;
-  *) echo 'usage: verify.sh [--projects|--temporary]' >&2; exit 2 ;;
+  *) echo 'usage: verify.sh [--projects|--temporary|--management]' >&2; exit 2 ;;
 esac
 env -i M24_ROOT="$root" PATH="$PATH" HOME="$root/home" TMPDIR="$root/tmp" \
   M25_KEY="$root/key.pem" M25_CERT="$root/cert.pem" NODE_EXTRA_CA_CERTS="$root/cert.pem" \

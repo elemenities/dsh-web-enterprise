@@ -1,0 +1,61 @@
+/* M28.C scoped administration — mounted inside the integration owner's dialog.
+   All rules prefixed .management; Stillroom variables from style.css. */
+.management { display: flex; flex-direction: column; gap: .9rem; }
+.management .management-section {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--card); padding: .7rem .9rem; margin: 0; min-width: 0;
+}
+.management .management-section > legend {
+  font-weight: 650; color: var(--forest-deep); padding: 0 .4rem; font-size: .92rem;
+}
+.management .management-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem;
+  border-bottom: 1px solid var(--line); padding: .45rem 0; font-size: .92rem;
+}
+.management .management-row:last-child { border-bottom: 0; }
+.management .management-templates, .management .management-roles,
+.management .management-groups, .management .management-assignments,
+.management .management-access, .management .management-audit {
+  list-style: none; margin: 0; padding: 0;
+}
+.management .management-caption {
+  font-size: .74rem; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--ink-soft);
+}
+.management .management-note { font-size: .85rem; color: var(--ink-soft); }
+.management .management-subject { font-family: var(--mono); font-size: .85rem; overflow-wrap: anywhere; word-break: break-all; }
+.management .management-grants { display: flex; flex-wrap: wrap; gap: .15rem .6rem; }
+.management .management-check {
+  display: inline-flex; align-items: center; gap: .35rem; font-size: .9rem; cursor: pointer;
+}
+.management .management-check input { accent-color: var(--forest); width: 1rem; height: 1rem; margin: 0; }
+.management .management-field {
+  display: inline-flex; flex-direction: column; gap: .2rem;
+  font-size: .85rem; color: var(--ink-soft); min-width: 0;
+}
+.management .management-field select, .management .management-field input,
+.management .management-inline input {
+  font: inherit; color: var(--ink); background: var(--card);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: .35rem .6rem; min-width: 0;
+}
+.management .management-field select[multiple] { min-height: 5.5rem; min-width: 9rem; }
+.management .management-inline {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: .45rem; margin-top: .5rem;
+}
+.management .management-inline input { flex: 1; min-width: 8rem; }
+.management .management-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+}
+.management .management-actions .btn-primary:disabled { background: var(--teal-soft); color: var(--ink-soft); }
+.management .management-error { color: var(--danger); font-size: .9rem; margin: 0; }
+.management .management-health { margin: 0; font-size: .9rem; color: var(--forest-deep); }
+.management .management-audit { max-height: 14rem; overflow-y: auto; }
+.management .management-audit-at { font-family: var(--mono); font-size: .8rem; color: var(--ink-soft); }
+.management .management-audit-request { font-family: var(--mono); font-size: .78rem; color: var(--ink-soft); overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .management .management-row { align-items: flex-start; flex-direction: column; }
+  .management .management-field, .management .management-field select { width: 100%; }
+  .management .management-inline { flex-direction: column; align-items: stretch; }
+}

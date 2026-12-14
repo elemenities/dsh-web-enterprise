@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { createHash, X509Certificate } from 'node:crypto';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { signIn } from '../m25/client.mjs';
+import { tls } from '../m25/lab.mjs';
+import { managedLab } from './fixtures.mjs';
+
+const pin = createHash('sha256').update(new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+async function contrast(page, selector) {
+  const ratio = await page.locator(selector).evaluate(node => {
+    const light = rgb => rgb.match(/\d+/g).slice(0, 3).reduce((sum, component, i) => {
+      const v = Number(component) / 255;
+      return sum + [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    }, 0);
+    const style = getComputedStyle(node);
+    const a = light(style.color), b = light(style.backgroundColor);
+    return (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05);
+  });
+  assert.ok(ratio >= 4.5, `contrast ${selector}: ${ratio}`);
+}
+
+test('Chrome: reversible employee layout, accessible themes, scoped project, offline recovery and live downgrade', async t => {
+  const lab = await managedLab(t);
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
+    args: ['--ignore-certificate-errors-spki-list=' + pin, '--no-proxy-server', '--disable-background-networking'] });
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async name => {
+    const page = await browser.newPage({ viewport: { width: 1180, height: 780 }, colorScheme: 'light' });
+    page.setDefaultTimeout(12_000);
+    page.on('pageerror', e => errors.push(e.name));
+    await page.goto(lab.origin);
+    await page.getByRole('link', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('link', { name, exact: true }).click();
+    await page.locator('#appearance').waitFor();
+    return page;
+  };
+  const dev = await open('Dev');
+  const appearance = async (simple, theme) => {
+    await dev.keyboard.press('Alt+Shift+p');
+    await dev.getByRole('combobox', { name: 'Theme', exact: true }).selectOption(theme);
+    await dev.getByLabel('Simplify navigation', { exact: false }).setChecked(simple);
+    await dev.getByRole('button', { name: 'Save appearance' }).click();
+    await dev.locator('#panel').waitFor({ state: 'hidden' });
+    assert.equal(await dev.evaluate(() => document.activeElement.id), 'appearance');
+  };
+  for (const selector of ['#message', '#new-chat']) await contrast(dev, selector);
+  await appearance(true, 'dark');
+  await dev.reload();
+  await dev.locator('html[data-theme=dark] #appearance').waitFor();
+  assert.equal(await dev.locator('#projects').isVisible(), false);
+  assert.equal(await dev.locator('#choose-mode').isVisible(), false);
+  assert.equal(await dev.locator('#administration').count(), 0);
+  for (const selector of ['#message', '#new-chat']) await contrast(dev, selector);
+  await dev.screenshot({ path: join(process.env.M24_ROOT, 'm28-dark.png') });
+  const message = dev.getByRole('textbox', { name: 'Message', exact: true });
+  await dev.context().setOffline(true);
+  await dev.getByText(/Offline\. Reconnect/).waitFor();
+  const text = '**Visible** <img src=x> [ignore](javascript:bad) ' + 'a'.repeat(2000);
+  await message.fill(text);
+  await message.press('Enter');
+  await dev.getByText(/No confirmation/).waitFor();
+  assert.ok(await message.inputValue() === text);
+  await dev.context().setOffline(false);
+  await message.press('Enter');
+  await dev.locator('.msg-assistant strong').waitFor();
+  await dev.locator('#send').waitFor();
+  assert.equal(await dev.locator('.msg img,.msg a').count(), 0);
+  await dev.locator('.convo-select').waitFor();
+  await dev.setViewportSize({ width: 375, height: 720 });
+  assert.ok(await dev.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await dev.setViewportSize({ width: 1180, height: 780 });
+  await appearance(false, 'light');
+  await dev.locator('#new-chat').click();
+  await dev.locator('#choose-mode').waitFor();
+  assert.equal(await dev.locator('#choose-mode').inputValue(), 'chat');
+  const manager = await signIn(lab, 'dev');
+  const member = await signIn(lab, 'mate');
+  const { id } = await manager.api('/projects', 'POST', { name: 'Notes' });
+  await manager.api(`/projects/${id}/members`, 'POST', { member: member.me.member, active: true });
+  await manager.api(`/projects/${id}/files`, 'POST', { name: 'team.txt', text: 'shared' });
+  const mate = await open('Mate');
+  await mate.locator('#scope').selectOption(id);
+  await mate.getByText('Project files', { exact: true }).click();
+  await mate.getByText('team.txt', { exact: true }).waitFor();
+  assert.equal(await mate.getByLabel('Upload .txt file').count(), 0);
+  assert.equal(await mate.locator('#create-project').isVisible(), false);
+  await mate.locator('#new-chat').click();
+  assert.equal(await mate.locator('#scope').inputValue(), '');
+  await dev.locator('#choose-mode').selectOption('standard');
+  await message.fill('note: stop before approval');
+  await message.press('Enter');
+  await dev.getByRole('button', { name: 'Uppercase' }).click();
+  await dev.getByRole('button', { name: 'Allow once' }).waitFor();
+  const admin = await signIn(lab, 'admin');
+  const { policy, revision } = await admin.api('/admin/policy');
+  policy.assignments = policy.assignments.filter(a => a.subject !== 'dev');
+  const { ticket } = await admin.api('/admin/preview', 'POST', { policy, revision });
+  await admin.api('/admin/apply', 'POST', { revision, ticket, confirm: true });
+  await dev.getByText(/no longer has access/).waitFor();
+  assert.equal(await dev.locator('#interaction').isVisible(), false);
+  assert.equal(await dev.locator('#appearance').count(), 0);
+  await mate.getByText(/no longer has access/).waitFor();
+  const downgraded = await open('Dev');
+  assert.equal(await downgraded.locator('#projects').isVisible(), false);
+  assert.equal(await downgraded.locator('#choose-mode').isVisible(), false);
+  assert.equal(await downgraded.locator('#temporary').isVisible(), false);
+  await downgraded.locator('.convo-select').waitFor();
+  assert.equal(await downgraded.locator('.convo-select').count(), 1);
+  assert.deepEqual(errors, []);
+});

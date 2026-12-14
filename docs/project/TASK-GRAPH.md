@@ -12,7 +12,7 @@
 | [M25](../../.agents/prompts/milestones/M25.md) | Identity + API + UI + QA · L | M24 | [A–E private checkpoint](../verification/M25.md): synthetic OIDC, scoped API, SSE, independent Chrome UI and actual native Chat across two domains. No production integration or later capabilities. |
 | [M26](../../.agents/prompts/milestones/M26.md) | Runtime + project owners · L | M25 | [A–D private checkpoint](../verification/M26.md): independent grants, constrained Standard, registered projects and browser journeys. One supervisor, no shipped activation. |
 | [M27](../../.agents/prompts/milestones/M27.md) | Privacy + runtime · L | M25, independent of M26 | [A–D private checkpoint](../verification/M27.md): disposable native Chat, bounded rejoin and marker audit. No production enablement. |
-| [M28](../../.agents/prompts/milestones/M28.md) | Admin + UX + operations · L | M25 and each enabled M26/M27 branch | A scoped roles → B quotas/audit and C UI → D integration review. |
+| [M28](../../.agents/prompts/milestones/M28.md) | Admin + UX + operations · L | M25 and each enabled M26/M27 branch | [A–D private checkpoint](../verification/M28.md): scoped roles, audit, quotas, preferences and integrated review. No release approval. |
 | [M29](../../.agents/prompts/milestones/M29.md) | Release + independent QA/security · L | Prior evidence or proven exclusions | A immutable inputs → B restore and C separate maintenance rehearsals → D decision. No deployment. |
 
 One integration owner at a time for the patch, manifest, locks, contracts, migrations and shared tests. Coordinate M22 changes with the M23 reference before cutover. No automatic advance on a successful worker report.
