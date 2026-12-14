@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Failure, requireThat } from './contract.mjs';
+import { Failure, projectGrants, requireThat } from './contract.mjs';
 
 const opaque = () => randomBytes(32).toString('base64url');
 const hash = value => createHash('sha256').update(value).digest();
@@ -39,8 +39,17 @@ export class Directory {
       Array.isArray(groups) && groups.includes(item.group) && !groups.includes('suspended') &&
       !(groups.includes('admins') && groups.includes('employees')));
     const grants = new Set();
-    if (item.group !== 'admins' && item.environmentEnabled && item.persistent && item.nativeChat) {
-      for (const grant of item.grants) if (allowed.has(grant) && !item.denied?.includes(grant)) grants.add(grant);
+    if (item.group !== 'admins' && item.environmentEnabled && item.persistent) {
+      for (const grant of item.grants) {
+        if (item.denied?.includes(grant)) continue;
+        if (projectGrants.includes(grant) && !item.managedProjects) continue;
+        if (['chat', 'project.chat'].includes(grant) && !item.nativeChat) continue;
+        if (['agent', 'project.agent', 'tool:note'].includes(grant)) {
+          if (item.nativeStandard) grants.add(grant);
+        } else if (allowed.has(grant) || (item.managedProjects && projectGrants.includes(grant))) {
+          grants.add(grant);
+        }
+      }
     }
     requireThat(item.group !== 'admins' || item.adminApproved === true);
     return { revision: item.revision, tenant: item.tenant, name: item.name, grants };

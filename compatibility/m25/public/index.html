@@ -20,6 +20,13 @@
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         New chat
       </button>
+      <div id="projects" hidden>
+        <label for="scope">Projects</label>
+        <select class="model" id="scope"></select>
+        <button class="btn btn-quiet" id="create-project" hidden>New project</button>
+        <button class="btn" id="project-chat" hidden>New in project</button>
+        <details><summary>My member ID</summary><span id="member-id"></span></details>
+      </div>
       <div class="search" id="search-region" hidden>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
@@ -44,9 +51,16 @@
         <h1 id="chat-title" class="chat-title">New chat</h1>
         <div class="chat-tools">
           <span id="mode" hidden>Chat</span>
+          <select class="model" id="choose-mode" aria-label="Mode" hidden></select>
           <select id="model" class="model" aria-label="Model" hidden></select>
         </div>
       </header>
+      <div id="project-context" hidden>
+        <strong id="project-name"></strong>
+        <span>Shared history · No automatic file access or project instructions</span>
+        <div id="project-panel"></div>
+      </div>
+      <div id="tool" role="status" hidden></div>
       <div id="banner" class="banner" role="status" hidden></div>
       <section id="transcript" class="transcript" aria-label="Conversation" tabindex="-1">
         <div id="transcript-inner" class="transcript-inner">
@@ -79,6 +93,22 @@
       <a class="btn btn-primary" href="/api/v1/login">Sign in</a>
     </form>
   </div>
+  <dialog id="interaction" aria-labelledby="question">
+    <h2 id="question"></h2>
+    <p id="detail"></p>
+    <div id="choices"></div>
+    <p id="answer-error" role="alert"></p>
+    <button class="btn btn-quiet" id="stop-action">Stop turn</button>
+  </dialog>
+  <dialog id="new-project" aria-labelledby="create-title">
+    <form id="create-form">
+      <h2 id="create-title">New project</h2>
+      <label>Project name <input class="project-input" id="project-title" required maxlength="64"></label>
+      <p id="create-error" role="alert"></p>
+      <button class="btn btn-primary" type="submit">Create</button>
+      <button class="btn btn-quiet" type="button" id="cancel-create">Cancel</button>
+    </form>
+  </dialog>
   <script src="app.js" type="module"></script>
 </body>
 </html>

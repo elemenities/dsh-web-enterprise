@@ -19,14 +19,28 @@ export function apply(ctx) {
     async *stream({ messages, tools = [], signal, provider, model }) {
       const agent = ctx.agents.get(id);
       const preset = ctx.agentPresets.composedPreset(agent.ctx);
-      if (preset !== 'chat' || agent.session.header.cwd !== '/state/work' ||
+      if (preset !== process.env.M26_MODE || agent.session.header.cwd !== '/state/work' ||
           provider !== 'm24' || model !== 'local') throw new Error('selection drift');
       const names = tools.map(tool => tool.name).sort();
-      if (names.some(name => !['web_search', 'web_fetch'].includes(name))) throw new Error('unexpected Chat tools');
+      if (preset === 'chat' ? names.some(name => !['web_search', 'web_fetch'].includes(name)) :
+          names.length !== 1 || names[0] !== 'format_note') throw new Error('unexpected tools');
       const users = messages.filter(item => item.role === 'user' && item.source?.kind === 'user');
       const prompt = users.at(-1).content.findLast(block => block.type === 'text').text;
       observe({ kind: 'request', preset, provider, model, tools: names, users: users.length,
         registered: ctx.workspaceRegistry.list().some(entry => entry.sessionIds.includes(id)) });
+      let response = prompt;
+      if (preset === 'standard' && (prompt.startsWith('note:') || prompt === 'delegate')) {
+        const result = messages.slice(messages.lastIndexOf(users.at(-1)) + 1).findLast(m => m.role === 'tool');
+        if (!result) {
+          const name = prompt === 'delegate' ? 'subagent' : 'format_note';
+          yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+          yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: crypto.randomUUID(), name,
+            arguments: JSON.stringify({ text: prompt.slice(5).trim() }) } };
+          yield { type: 'finish', reason: { kind: 'tool-calls' } };
+          return;
+        }
+        response = result.isError ? 'Tool refused' : result.content.filter(b => b.type === 'text').map(b => b.text).join('');
+      }
       yield { type: 'block-start', index: 0, blockType: 'text' };
       yield { type: 'text-delta', index: 0, text: 'reply:' };
       if (prompt === 'cancel') {
@@ -36,8 +50,8 @@ export function apply(ctx) {
       // Keep the first chunk observable across the loopback browser boundary.
       await delay(300, undefined, { signal });
       if (prompt === 'fixture:failure') throw new Error('offline fixture failure');
-      yield { type: 'text-delta', index: 0, text: prompt };
-      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'reply:' + prompt } };
+      yield { type: 'text-delta', index: 0, text: response };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'reply:' + response } };
       yield { type: 'finish', reason: { kind: 'stop' } };
     }
   }

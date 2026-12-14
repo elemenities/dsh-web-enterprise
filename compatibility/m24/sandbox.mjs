@@ -29,7 +29,7 @@ const restricted = uid => ['--pull=never', '--network=none', '--read-only', '--c
 
 // Development driver. No daemon access, launch options, mount sources, host
 // paths or native identifiers are accepted from a browser or an RPC payload.
-export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID() } = {}) {
+export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), managed = false } = {}) {
   assert.ok([41001, 41002].includes(uid));
   assert.match(session, /^[0-9a-f-]{36}$/);
   const base = mkdtempSync(join(root, 'work/probe-'));
@@ -47,9 +47,15 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID() } 
   for (const file of sdk ? ['fixture.mjs'] : ['fixture.mjs', 'worker.mjs', 'service.mjs']) {
     copyFileSync(join(import.meta.dirname, file), join(code, file));
   }
+  if (!sdk) copyFileSync(join(import.meta.dirname, '../m26/standard.mjs'), join(code, 'standard.mjs'));
   const plugin = name => ({ id: `m24-${name}`, name: `file:///opt/runtime/probe/${name}.mjs` });
   const patch = [
     { id: 'agent-preset-registry', config: { default: 'chat' } },
+    // Keep the supported Standard mount, not its default shell, instructions,
+    // workflow or delegation bundles. The worker contributes one scoped tool.
+    ...sdk ? [] : [{ id: 'preset-standard', config: { id: 'standard', order: 1, plugins: [
+      { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'You are a notes assistant.' } },
+    ] } }],
     ...['hmr', 'mcp-manager', 'session-log-deepseek', 'plugin-package-inventory-deepseek', 'session-telemetry-otel', 'otel',
       'command-feedback', 'creation-recommendations', 'plugin-recommendations', ...sdk ? [] : ['sdk-jsonrpc-server']]
       .map(id => ({ id, disabled: true })),
@@ -94,23 +100,28 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID() } 
 
   // A missing/uninitialized registry can bootstrap a workspace from a cwd
   // even when no one registered it. Refuse BEFORE DSH can inspect the store.
-  function preflight() {
+  function preflight(workspace) {
     const result = docker('run', '--rm', ...restricted(uid), ...node, ...mount(state, '/state'),
       image, '/usr/bin/node', '-e', `
         const fs = require('node:fs');
         const path = '/state/dsh/storages/workspace.json';
-        if (!fs.existsSync('/state/dsh')) process.exit(0);
+        const expected = process.argv[1];
+        if (!fs.existsSync('/state/dsh')) {
+          if (expected !== 'personal' && expected !== 'new') console.log('missing');
+          process.exit(0);
+        }
         if (!fs.existsSync(path)) {
           console.log('missing');
           process.exit(0);
         }
         const {unit, global: state, tables} = JSON.parse(fs.readFileSync(path));
+        const ids = ['personal', 'new', 'retired'].includes(expected) ? [] : [expected];
         if (unit.name !== 'workspace' || unit.version !== 2 || state.initialized !== true ||
-            state.pendingMutation || state.workspaceIds.length || Object.keys(tables.workspaces).length) {
-          console.log('untrusted');
-        }
-      `);
-    if (result) throw new Error('personal workspace registry unavailable');
+            state.pendingMutation || JSON.stringify(state.workspaceIds) !== JSON.stringify(ids) ||
+            JSON.stringify(Object.keys(tables.workspaces)) !== JSON.stringify(ids) ||
+            (ids.length && tables.workspaces[expected].path !== '/state/work')) console.log('untrusted');
+      `, workspace);
+    if (result) throw new Error('workspace registry unavailable');
   }
 
   // Offline fault injection on this fixture only; no history is deleted.
@@ -122,9 +133,13 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID() } 
     return () => move(file + '.held', file);
   }
 
-  async function launch() {
+  const initial = session;
+  async function launch({ session = initial, mode = 'chat', workspace = 'personal', manage = false } = {}) {
     if (running) throw new Error('worker already active');
-    preflight();
+    assert.match(session, /^[0-9a-f-]{36}$/);
+    assert.ok(mode === 'chat' || mode === 'standard');
+    assert.ok(managed ? /^(?:new|retired|[0-9a-f-]{36})$/.test(workspace) : workspace === 'personal' && session === initial && !manage);
+    preflight(workspace);
     const name = 'm24-' + randomUUID();
     const key = join(base, name);
     const capability = randomBytes(32).toString('hex');
@@ -137,7 +152,8 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID() } 
       ...node, ...sdk ? [] : mount(key, '/run/m24'),
       '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m', '--workdir', '/state/work',
       '-e', 'HOME=/state', '-e', 'DSH_HOME=/state/dsh', '-e', 'DSH_AGENTS_HOME=/state/agents', '-e', 'DSH_PERMISSION_MODE=read-only',
-      '-e', 'NARB_DISABLE_NATIVE_CACHE=1', '-e', 'DSH_TELEMETRY_DISABLED=1', '-e', `M24_SESSION=${session}`, image,
+      '-e', 'NARB_DISABLE_NATIVE_CACHE=1', '-e', 'DSH_TELEMETRY_DISABLED=1', '-e', `M24_SESSION=${session}`,
+      '-e', `M26_MODE=${mode}`, '-e', `M26_WORKSPACE=${workspace}`, '-e', `M26_MANAGE=${Number(manage)}`, image,
       '/usr/bin/node', '/opt/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '--profile', 'sdk-preset',
       '--patch', '/opt/runtime/probe/patch.json'];
     const child = spawn('docker', [...endpoint, ...args], {

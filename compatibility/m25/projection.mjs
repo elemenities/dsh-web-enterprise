@@ -23,7 +23,9 @@ const text = blocks => Array.isArray(blocks)
   : '';
 
 export class Projection {
-  #session; #attempt;
+  #session; #attempt; #mode;
+  pending = null;
+  #tool = null;
   #lost = false;
   #status = 'running';
   #cursor = 0;          // next durable seq
@@ -35,7 +37,8 @@ export class Projection {
   #messages = [];       // { id: String(seq), role, text }
   #pending = new Map(); // seq -> event awaiting a contiguous drain
 
-  constructor(sessionId, attemptUUID) {
+  constructor(sessionId, attemptUUID, mode = 'chat') {
+    this.#mode = mode;
     if (!UUID.test(sessionId ?? '') || !UUID.test(attemptUUID ?? '')) throw new Error('invalid projection identity');
     this.#session = sessionId;
     this.#attempt = attemptUUID;
@@ -46,6 +49,7 @@ export class Projection {
   begin(attemptUUID) {
     if (!UUID.test(attemptUUID ?? '')) throw new Error('invalid attempt');
     this.#attempt = attemptUUID;
+    this.#tool = null;
     this.#status = 'running';
     this.#turn = null;
     this.#open = false;
@@ -97,7 +101,13 @@ export class Projection {
   get status() { return this.#status; }
   get version() { return `${this.#attempt}:${this.#cursor}:${this.#revision}:${this.#status}`; }
 
-  snapshot() {
+  interact(pending, status) {
+    this.pending = pending;
+    this.#tool = status;
+    this.#revision++;
+  }
+
+  snapshot(writer = true) {
     return {
       messages: this.#messages.map(m => ({ id: m.id, role: m.role, text: m.text })),
       cursor: this.#cursor,
@@ -105,12 +115,17 @@ export class Projection {
       revision: this.#revision,
       draft: this.#draft,
       status: this.#status,
+      ...(this.#mode === 'standard' && { tool: this.#tool, pending: writer ? this.pending : null }),
     };
   }
 
   #classify(event) {
     if (['turn/start', 'user/message', 'assistant/message', 'turn/end'].includes(event.type)) return 'content';
     if (IGNORABLE.has(event.type)) return 'ignorable';
+    if (this.#mode === 'standard') {
+      if (event.type === 'approval/asked' && event.data.toolName === 'format_note') return 'ignorable';
+      if (['approval/decided', 'tool/result', 'tool/call'].includes(event.type)) return 'ignorable';
+    }
     return event.ignorable === true && !SUSPECT.test(event.type) ? 'ignorable' : 'suspect';
   }
 
@@ -142,12 +157,17 @@ export class Projection {
     if (type === 'turn/start') {
       if (!this.#open) {
         this.#turn = data.turn;
+        this.#tool = null;
         this.#open = true;
         this.#answered = false;
         this.#draft = '';
         this.#status = 'running';
       }
       return;
+    }
+    if (type === 'tool/call') this.#tool = data.name === 'format_note' ? 'processing' : 'refused';
+    if (type === 'approval/decided') {
+      this.#tool = data.outcome === 'allowed-once' ? 'approved' : data.outcome === 'rejected' ? 'declined' : 'cancelled';
     }
     if (type === 'user/message') {
       // Only genuine user prompts; runtime reminders and spliced system

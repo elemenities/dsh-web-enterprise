@@ -1,6 +1,6 @@
 # Project status
 
-**M25 private personal Chat checkpoint; cutover blocked.** Branch `milestones/m21-m29` for this series, one reviewed local commit per milestone. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+**M26 private Agent and Projects checkpoint; cutover blocked.** Branch `milestones/m21-m29` for this series, one reviewed local commit per milestone. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
 
 - Product snapshot `main` at `ac9fef81d65e667ccf66967ed3608f1a0da2a911` (`@duiba/dsh-web-enterprise@0.1.0-rc.5`). [Snapshot, parent and candidate](../../compatibility/supported-versions.json).
 - DSH candidate `dsh-v0.3.0-rc.1` at `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87`. Local CLI package version matches, but Node 26.1.0 is below its engine floor; no isolated checkout peers.
@@ -9,8 +9,9 @@
 - [M23 checks](../verification/M23.md): two byte-identical candidate packs; 328 tests per tree, packed web regression and `enterprise` profile rollback passed. Human review pending. `recovery/` is isolated; shipped M22 `lib/` and patch still govern. `src/` is reference-only.
 - [M24 checks](../verification/M24.md): [Cordis worker selected](../architecture/ADR-002-private-chat-worker.md) for private Chat experiments. SDK lacks cancellation and paging. Two non-root workers, stopped migration/rollback and first-send failure recovery tested on synthetic stores only. No runtime export or product policy change.
 - [M25 checks](../verification/M25.md): private loopback OIDC, scoped personal Chat API, native worker streaming and independent browser. Synthetic identities and model, not a live provider. No shipped listener or authentication change. Agent, Projects and Temporary Chat unavailable.
+- [M26 checks](../verification/M26.md): opt-in Standard with a single approval-gated note tool, explicit managed projects, membership-scoped history and text files. New Chat resets to personal Chat. No instructions, shell, child agents or connectors. M25-only mode retains the records.
 - [Threat model](../architecture/THREAT-MODEL.md) · [feature map](../architecture/LEGACY-FEATURE-MAP.md) · [transition ADR](../architecture/ADR-001-fork-transition.md). No shared exposure while P0 gates are open.
 
-**Next decision:** M26.A permission fixtures require separate authorization. M23.E still needs authoritative attribution and supply-chain clearance (FORK-02, SEC-12), `bash recovery/verify.sh --attended` with a human operator, and separate cutover review. M24–M25 are isolated experiments only. No promotion, redistribution or shared deployment.
+**Next decision:** M27.A Temporary Chat sink inventory requires separate authorization. M23.E still needs authoritative attribution and supply-chain clearance (FORK-02, SEC-12), `bash recovery/verify.sh --attended` with a human operator, and separate cutover review. M24–M26 are isolated experiments only. No promotion, redistribution or shared deployment.
 
 [Roadmap](ROADMAP.md) · [Task graph](TASK-GRAPH.md) · [Dispatch one approved packet](../../.agents/prompts/milestones/RUN.md)

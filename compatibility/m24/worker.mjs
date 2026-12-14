@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { bind } from './service.mjs';
 
-export const inject = ['agents', 'agentPresets', 'sessionPersistence', 'workspaceRegistry', 'appReady', 'llm'];
+export const inject = ['agents', 'agentPresets', 'sessionPersistence', 'workspaceRegistry', 'appReady', 'llm',
+  'tools', 'userQuestions', 'approval'];
 const write = frame => process.stdout.write(JSON.stringify(frame) + '\n');
 
 // One pipe, one process, one assignment. The random capability is mounted

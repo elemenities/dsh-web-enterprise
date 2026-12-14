@@ -111,6 +111,16 @@
     "verification": "bash compatibility/m25/verify.sh",
     "cutover": "BLOCKED"
   },
+  "privateProjectExperiment": {
+    "milestone": "M26",
+    "referenceCommit": "c6032677f02665d95ea7c362b21f14f79a4f710b",
+    "extends": "privateChatExperiment",
+    "modes": ["chat", "standard"],
+    "standardTools": ["format_note"],
+    "projectFiles": "scoped-text-only",
+    "verification": "bash compatibility/m25/verify.sh --projects",
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
@@ -120,7 +130,8 @@
     "docs/verification/M23.md",
     "docs/architecture/ADR-002-private-chat-worker.md",
     "docs/verification/M24.md",
-    "docs/verification/M25.md"
+    "docs/verification/M25.md",
+    "docs/verification/M26.md"
   ],
   "limitations": [
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
@@ -128,7 +139,8 @@
     "M21.E held two callbacks. M22 withdrew both providers in the tested profile; this is not a supported pairing.",
     "M23 machine parity and synthetic profile rollback passed. Attended review, bundled-code provenance and trusted activation remain open.",
     "M24 is a private, network-disabled Chat experiment on synthetic stores, not a shipped adapter or a migration tool.",
-    "M25 serves synthetic users on temporary loopback listeners only. No external issuer, live inference, host-restart guarantee or change to the shipped plugin."
+    "M25 serves synthetic users on temporary loopback listeners only. No external issuer, live inference, host-restart guarantee or change to the shipped plugin.",
+    "M26 is an opt-in lab extension with one supervisor. No arbitrary project paths, native file/instruction access, delegation, MCP, skills, automation or Temporary Chat."
   ],
   "rollback": {
     "referenceCommit": "e3af57591cbadf5fd79ddaa59067db6f7caa04a7",

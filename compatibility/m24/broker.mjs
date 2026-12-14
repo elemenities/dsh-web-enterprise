@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
-const operations = new Set(['stat', 'page', 'create', 'resume', 'prompt', 'cancel', 'flush']);
+const operations = new Set(['stat', 'page', 'create', 'resume', 'prompt', 'cancel', 'flush',
+  'answer', 'register', 'rename', 'unregister', 'workspace']);
 const coordinates = ['tenant', 'user', 'conversation', 'store', 'session'];
 
 // Controller-only: never return the driver handle, a raw pipe, launch options

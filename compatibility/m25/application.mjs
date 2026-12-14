@@ -7,12 +7,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Chat } from './chat.mjs';
 import { Identity } from './identity.mjs';
 import { oidc } from './oidc.mjs';
-import { base, capabilities, checked, empty, Failure, id, listing, localLogin, requireThat, send, update } from './contract.mjs';
+import { answer, base, capabilities, checked, empty, Failure, id, listing, localLogin, membership,
+  projectChange, projectGrants, projectName, requireThat, send, update, upload } from './contract.mjs';
 
-const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
+const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
+  ['/projects.js', ['projects.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
 const resources = new Map([
   ['GET history', 'history'], ['GET events', 'events'], ['POST messages', 'send'], ['POST cancel', 'cancel'],
-  ['PATCH ', 'update'], ['DELETE ', 'delete'],
+  ['PATCH ', 'update'], ['DELETE ', 'delete'], ['POST answer', 'answer'],
 ]);
 const redirect = (res, url) => { res.writeHead(303, { location: url }); res.end(); };
 function reply(res, data, status = 200) {
@@ -52,6 +54,8 @@ async function events(chat, who, resource, req, res) {
   const last = req.headers['last-event-id'];
   const parts = last?.split(':');
   if (parts) requireThat(parts.length === 2 && parts[0] === resource && /^\d+$/.test(parts[1]), 409, 'stale_cursor');
+  const initial = chat.catalog.resource(who(), 'events', resource);
+  const writer = initial.owner === who().user;
   const run = chat.live(resource);
   const first = await chat.snapshot(who, resource, 'events', run);
   if (parts) requireThat(Number(parts[1]) <= first.cursor, 409, 'stale_cursor');
@@ -59,7 +63,7 @@ async function events(chat, who, resource, req, res) {
   let current = first;
   let version;
   while (!res.destroyed) {
-    try { chat.catalog.resource(who(), 'events', resource); }
+    try { requireThat(chat.catalog.resource(who(), 'events', resource).revision === initial.revision); }
     catch { res.end('data: {"status":"denied"}\n\n'); return; }
     if (current) {
       if (!await publish(res, resource, current)) return;
@@ -69,7 +73,7 @@ async function events(chat, who, resource, req, res) {
     }
     await delay(50);
     if (run.ending) await run.ending;
-    if (run.view.version !== version) current = run.view.snapshot();
+    if (run.view.version !== version) current = run.view.snapshot(writer);
   }
 }
 
@@ -85,7 +89,8 @@ export async function apply(ctx, config) {
   function audit(requestId, row, action, outcome) {
     insert.run(Date.now(), requestId, row?.tenant ?? null, row?.owner ?? null, row?.id ?? null, action, outcome);
   }
-  const chat = new Chat({ db, path, supervisor, audit });
+  const chat = new Chat({ db, path, supervisor, audit, timeoutMs: config.timeoutMs });
+  const { projects } = chat;
   let origin, identity, streams = 0;
   const server = createServer({ ...tls, requestTimeout: 10_000, headersTimeout: 5000, maxHeaderSize: 8192 }, async (req, res) => {
     const requestId = randomUUID();
@@ -129,7 +134,13 @@ export async function apply(ctx, config) {
         return reply(res, {});
       }
       const write = req.method !== 'GET';
-      const who = () => identity.authenticate(req, write);
+      const who = () => {
+        const current = identity.authenticate(req, write);
+        if (!config.extended) {
+          for (const grant of [...projectGrants, 'agent', 'tool:note']) current.grants.delete(grant);
+        }
+        return current;
+      };
       const principal = who();
       actor = { tenant: principal.tenant, owner: principal.user };
       const input = write ? await body(req) : undefined;
@@ -137,7 +148,8 @@ export async function apply(ctx, config) {
       let value;
       if (route === '/me' && !write) {
         operation = 'me';
-        value = { name: principal.name, csrf: principal.csrf };
+        value = { name: principal.name, csrf: principal.csrf,
+          ...(principal.grants.has('project.list') && { member: principal.user }) };
       } else if (route === '/logout' && req.method === 'POST') {
         operation = 'logout';
         checked(empty, input);
@@ -148,6 +160,41 @@ export async function apply(ctx, config) {
       } else if (route === '/models' && !write) {
         operation = 'models';
         value = { models: capabilities(principal).models };
+      } else if (config.extended && (route === '/projects' || route.startsWith('/projects/'))) {
+        const parts = /^\/projects(?:\/([^/]+)(?:\/(members|files)(?:\/([^/]+))?)?)?$/.exec(route);
+        requireThat(parts, 404, 'not_found');
+        const project = parts[1] && checked(id, parts[1]);
+        const file = parts[3] && checked(id, parts[3]);
+        resource = project;
+        if (!project && !write) {
+          operation = 'project.list';
+          value = { items: projects.list(principal) };
+        } else if (!project && req.method === 'POST') {
+          operation = 'project.create';
+          value = await projects.create(who, checked(projectName, input));
+          resource = value.id;
+        } else if (project && !parts[2] && req.method === 'PATCH') {
+          const patch = checked(projectChange, input);
+          operation = patch.unregister ? 'project.unregister' : patch.name ? 'project.rename' : 'project.archive';
+          await projects.change(who, project, patch);
+        } else if (parts[2] === 'members' && !file && !write) {
+          operation = 'member.list';
+          value = { items: projects.members(principal, project) };
+        } else if (parts[2] === 'members' && !file && req.method === 'POST') {
+          const assignment = checked(membership, input);
+          operation = assignment.active ? 'member.add' : 'member.remove';
+          projects.membership(principal, project, assignment);
+        } else if (parts[2] === 'files' && !write) {
+          operation = file ? 'file.read' : 'file.list';
+          value = file ? projects.files.read(principal, project, file) : { items: projects.files.list(principal, project) };
+        } else if (parts[2] === 'files' && !file && req.method === 'POST') {
+          operation = 'file.upload';
+          value = projects.files.put(principal, project, checked(upload, input));
+        } else if (parts[2] === 'files' && file && req.method === 'DELETE') {
+          operation = 'file.delete';
+          checked(empty, input);
+          value = projects.files.remove(principal, project, file);
+        } else throw new Failure(405, 'not_allowed');
       } else if (route === '/conversations' && !write) {
         operation = query.q ? 'search' : 'list';
         value = chat.catalog.list(principal, checked(listing, query));
@@ -156,7 +203,7 @@ export async function apply(ctx, config) {
         value = await chat.send(who, null, checked(send, input), requestId);
         resource = value.id;
       } else {
-        const match = /^\/conversations\/([^/]+)(?:\/(history|events|messages|cancel))?$/.exec(route);
+        const match = /^\/conversations\/([^/]+)(?:\/(history|events|messages|cancel|answer))?$/.exec(route);
         requireThat(match, 404, 'not_found');
         resource = checked(id, match[1]);
         const op = resources.get(`${req.method} ${match[2] ?? ''}`);
@@ -174,6 +221,11 @@ export async function apply(ctx, config) {
         if (op === 'history') value = await chat.snapshot(who, resource);
         if (op === 'send') value = await chat.send(who, resource, checked(send, input), requestId);
         if (op === 'cancel') { checked(empty, input); await chat.cancel(who, resource); }
+        if (op === 'answer') {
+          const decision = checked(answer, input);
+          operation = decision.kind === 'approval' ? `approval.${decision.value}` : 'question.answer';
+          await chat.answer(who, resource, decision);
+        }
         if (op === 'update') {
           const patch = checked(update, input);
           operation = patch.title ? 'rename' : 'archive';

@@ -147,7 +147,8 @@ test('authorization precedes paging, foreign first page, no counts or snippets, 
 test('versioned strict write contracts, limits, only public assets outside identity', async t => {
   const lab = await laboratory(t);
   const actor = await signIn(lab);
-  for (const extra of [{ mode: 'standard' }, { mode: 'temporary' }, { model: 'foreign' }, { cwd: '/' }, { tenant: 'other' },
+  await actor.api(list, 'POST', { ...prompt('discard'), mode: 'standard' }, 403);
+  for (const extra of [{ mode: 'temporary' }, { model: 'foreign' }, { cwd: '/' }, { tenant: 'other' },
     { user: 'bob' }, { workspace: randomUUID() }, { tool: 'command' }, { temporary: true }, { text: '' }, { text: 'x'.repeat(4097) }]) {
     await actor.api(list, 'POST', { ...prompt('discard'), ...extra }, 400);
   }

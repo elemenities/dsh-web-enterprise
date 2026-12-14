@@ -22,7 +22,12 @@ const secretEq = (a, b) => {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 };
 
-export async function startIssuer({ origin, secret, tls }) {
+export async function startIssuer({ origin, secret, tls, employees = [] }) {
+  const subjects = { ...SUBJECTS };
+  for (const sub of employees) {
+    if (!/^[a-z]{1,16}$/.test(sub) || Object.hasOwn(subjects, sub)) throw new Error('invalid fixture');
+    subjects[sub] = { sub, groups: ['employees'] };
+  }
   const { key, cert } = tls;
   const { privateKey, publicKey } = await generateKeyPair('RS256');
   const { privateKey: rogueKey } = await generateKeyPair('RS256');
@@ -89,11 +94,11 @@ export async function startIssuer({ origin, secret, tls }) {
       };
       return send(res, 200,
         `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Choose an account</title></head>` +
-        `<body><main><h1>Choose an account</h1><p>Test-only synthetic identities.</p><ul>${Object.keys(SUBJECTS).map(link).join('')}</ul></main></body></html>`,
+        `<body><main><h1>Choose an account</h1><p>Test-only synthetic identities.</p><ul>${Object.keys(subjects).map(link).join('')}</ul></main></body></html>`,
         'text/html; charset=utf-8');
     }
-    if (!Object.hasOwn(SUBJECTS, fixture)) return send(res, 400, 'unknown fixture');
-    const subject = SUBJECTS[fixture];
+    if (!Object.hasOwn(subjects, fixture)) return send(res, 400, 'unknown fixture');
+    const subject = subjects[fixture];
 
     const code = b64url(randomBytes(32));
     sweep(Date.now());
@@ -138,7 +143,7 @@ export async function startIssuer({ origin, secret, tls }) {
     const claims = {
       sub: rec.sub,
       email: EMAIL,
-      groups: SUBJECTS[rec.sub].groups,
+      groups: subjects[rec.sub].groups,
       nonce: rec.nonce,
       aud: CLIENT_ID,
       iss: provider.issuer,
@@ -150,7 +155,7 @@ export async function startIssuer({ origin, secret, tls }) {
       case 'audience': claims.aud = 'other-client'; break;
       case 'expired': claims.exp = now - 300; break;
       case 'nonce': claims.nonce = 'wrong-nonce'; break;
-      case 'groups': claims.groups = SUBJECTS[rec.sub].groups[0]; break; // malformed: not an array
+      case 'groups': claims.groups = subjects[rec.sub].groups[0]; break; // malformed: not an array
     }
     const jwt = await new SignJWT(claims)
       .setProtectedHeader({ alg: 'RS256', kid })
