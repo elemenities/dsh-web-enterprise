@@ -1,0 +1,8 @@
+{
+  "name": "m25-private-chat",
+  "private": true,
+  "dependencies": {
+    "jose": "6.2.18",
+    "openid-client": "6.9.1"
+  }
+}

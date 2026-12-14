@@ -101,6 +101,16 @@
     "verification": "bash compatibility/m24/verify.sh",
     "cutover": "BLOCKED"
   },
+  "privateChatExperiment": {
+    "milestone": "M25",
+    "referenceCommit": "8277f81dc76cd78345c885aa95804ddd5306963a",
+    "api": "/api/v1",
+    "issuer": "disposable-https-loopback",
+    "oidcClient": "openid-client@6.9.1",
+    "execution": "privateExecutionExperiment",
+    "verification": "bash compatibility/m25/verify.sh",
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
@@ -109,14 +119,16 @@
     "docs/verification/M22.md",
     "docs/verification/M23.md",
     "docs/architecture/ADR-002-private-chat-worker.md",
-    "docs/verification/M24.md"
+    "docs/verification/M24.md",
+    "docs/verification/M25.md"
   ],
   "limitations": [
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
     "The peer probe uses the supported launcher, not standalone pnpm resolution. The profile lock embeds a disposable absolute path.",
     "M21.E held two callbacks. M22 withdrew both providers in the tested profile; this is not a supported pairing.",
     "M23 machine parity and synthetic profile rollback passed. Attended review, bundled-code provenance and trusted activation remain open.",
-    "M24 is a private, network-disabled Chat experiment on synthetic stores, not a shipped adapter or a migration tool."
+    "M24 is a private, network-disabled Chat experiment on synthetic stores, not a shipped adapter or a migration tool.",
+    "M25 serves synthetic users on temporary loopback listeners only. No external issuer, live inference, host-restart guarantee or change to the shipped plugin."
   ],
   "rollback": {
     "referenceCommit": "e3af57591cbadf5fd79ddaa59067db6f7caa04a7",

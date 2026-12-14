@@ -144,7 +144,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID() } 
       stdio: 'pipe', env: { PATH: process.env.PATH, HOME: join(root, 'home'), M24_CONTROL_MARKER: randomUUID() },
     });
     const closed = once(child, 'close');
-    const observations = [], notifications = [], pending = new Map();
+    const observations = [], notifications = [], pending = new Map(), listeners = new Set();
     const ready = Promise.withResolvers();
     let active = true, next = 0, diagnostic = '', delta;
     const abort = error => {
@@ -174,6 +174,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID() } 
       if (frame.method === 'ready' && frame.params.sessionId === session) return ready.resolve();
       if (frame.method) {
         notifications.push(frame);
+        for (const listener of listeners) listener(frame);
         if (frame.method === 'delta') {
           delta?.resolve(frame.params);
           delta = undefined;
@@ -218,6 +219,10 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID() } 
     }
     running = { call, notifications, observations, stop, closed, name, audit, session, store,
       get ready() { return active; },
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       nextDelta() {
         delta ??= Promise.withResolvers();
         return delta.promise;

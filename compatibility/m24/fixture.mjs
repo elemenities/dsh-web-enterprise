@@ -4,6 +4,7 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export const inject = ['llm', 'agents', 'agentPresets', 'workspaceRegistry', 'appReady'];
 const observe = value => process.stderr.write('M24 ' + JSON.stringify(value) + '\n');
@@ -32,6 +33,9 @@ export function apply(ctx) {
         if (!signal.aborted) await once(signal, 'abort');
         signal.throwIfAborted();
       }
+      // Keep the first chunk observable across the loopback browser boundary.
+      await delay(300, undefined, { signal });
+      if (prompt === 'fixture:failure') throw new Error('offline fixture failure');
       yield { type: 'text-delta', index: 0, text: prompt };
       yield { type: 'block-end', index: 0, block: { type: 'text', text: 'reply:' + prompt } };
       yield { type: 'finish', reason: { kind: 'stop' } };
