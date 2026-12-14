@@ -1,0 +1,53 @@
+// A deterministic adapter only at the model boundary. No provider SDK, HTTP,
+// synthetic session records or replacement agent loop. Not a deployable route.
+import { LlmAdapter } from '@deepseek-ai/dsh-llm';
+import { once } from 'node:events';
+import { existsSync, readFileSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
+
+export const inject = ['llm', 'agents', 'agentPresets', 'workspaceRegistry', 'appReady'];
+const observe = value => process.stderr.write('M24 ' + JSON.stringify(value) + '\n');
+
+export function apply(ctx) {
+  const id = process.env.M24_SESSION;
+  class LocalRoute extends LlmAdapter {
+    async resolveModel(provider, model) {
+      if (provider !== 'm24' || model !== 'local') throw new Error('route denied');
+      return { provider, id: model, name: model };
+    }
+    async *stream({ messages, tools = [], signal, provider, model }) {
+      const agent = ctx.agents.get(id);
+      const preset = ctx.agentPresets.composedPreset(agent.ctx);
+      if (preset !== 'chat' || agent.session.header.cwd !== '/state/work' ||
+          provider !== 'm24' || model !== 'local') throw new Error('selection drift');
+      const names = tools.map(tool => tool.name).sort();
+      if (names.some(name => !['web_search', 'web_fetch'].includes(name))) throw new Error('unexpected Chat tools');
+      const users = messages.filter(item => item.role === 'user' && item.source?.kind === 'user');
+      const prompt = users.at(-1).content.findLast(block => block.type === 'text').text;
+      observe({ kind: 'request', preset, provider, model, tools: names, users: users.length,
+        registered: ctx.workspaceRegistry.list().some(entry => entry.sessionIds.includes(id)) });
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text: 'reply:' };
+      if (prompt === 'cancel') {
+        if (!signal.aborted) await once(signal, 'abort');
+        signal.throwIfAborted();
+      }
+      yield { type: 'text-delta', index: 0, text: prompt };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'reply:' + prompt } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    }
+  }
+  ctx.llm.registerAdapter(['m24'], new LocalRoute());
+  ctx.effect(() => ctx.appReady.onReady(() => {
+    const limit = key => readFileSync('/sys/fs/cgroup/' + key, 'utf8').trim();
+    // No HTTP or other TCP ingress, even on the worker's loopback.
+    for (const path of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      if (existsSync(path) && readFileSync(path, 'utf8').split('\n').some(line => line.trim().split(/\s+/)[3] === '0A')) {
+        throw new Error('unexpected TCP listener');
+      }
+    }
+    observe({ kind: 'isolation', uid: process.getuid(), gid: process.getgid(),
+      network: Object.keys(networkInterfaces()), docker: existsSync('/var/run/docker.sock'),
+      marker: !!process.env.M24_CONTROL_MARKER, cpu: limit('cpu.max'), memory: limit('memory.max'), pids: limit('pids.max') });
+  }), 'M24: observe fixture containment');
+}

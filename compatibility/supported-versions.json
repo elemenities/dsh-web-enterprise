@@ -90,19 +90,33 @@
     "openGates": ["FORK-02", "FORK-04", "SEC-12"],
     "cutover": "BLOCKED"
   },
+  "privateExecutionExperiment": {
+    "milestone": "M24",
+    "referenceCommit": "f24477e689a1459bd628f42672fdf136b27f7778",
+    "profile": "sdk-preset",
+    "transport": "scoped-cordis-worker",
+    "mode": "chat",
+    "modelFixture": "m24/local",
+    "image": "ubuntu@sha256:c098726dd9b9733f3e885f8de0ef375206a311b0a317eadc40d347b1115fb944",
+    "verification": "bash compatibility/m24/verify.sh",
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
     "docs/analysis/2026-12-14-repository-and-milestones.md",
     "docs/verification/M21.md",
     "docs/verification/M22.md",
-    "docs/verification/M23.md"
+    "docs/verification/M23.md",
+    "docs/architecture/ADR-002-private-chat-worker.md",
+    "docs/verification/M24.md"
   ],
   "limitations": [
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
     "The peer probe uses the supported launcher, not standalone pnpm resolution. The profile lock embeds a disposable absolute path.",
     "M21.E held two callbacks. M22 withdrew both providers in the tested profile; this is not a supported pairing.",
-    "M23 machine parity and synthetic profile rollback passed. Attended review, bundled-code provenance and trusted activation remain open."
+    "M23 machine parity and synthetic profile rollback passed. Attended review, bundled-code provenance and trusted activation remain open.",
+    "M24 is a private, network-disabled Chat experiment on synthetic stores, not a shipped adapter or a migration tool."
   ],
   "rollback": {
     "referenceCommit": "e3af57591cbadf5fd79ddaa59067db6f7caa04a7",
