@@ -14,7 +14,7 @@ export const scratch = () => mkdtempSync(join(process.env.M24_ROOT, 'work/person
 export const grant = { environmentEnabled: true, nativeChat: true, persistent: true,
   grants: ['chat', 'model:local', 'create', 'send', 'read', 'search', 'update', 'delete'] };
 
-export async function laboratory(t, { local, now, employees = [], timeoutMs = 15000 } = {}) {
+export async function laboratory(t, { local, now, employees = [], timeoutMs = 15000, temporary } = {}) {
   const path = join(scratch(), 'catalog.sqlite');
   const secret = randomBytes(32).toString('base64url');
   const provider = await startIssuer({ secret, tls, employees: employees.map(item => item.subject) });
@@ -36,7 +36,7 @@ export async function laboratory(t, { local, now, employees = [], timeoutMs = 15
   lab.restart = async (extended = employees.length > 0) => {
     await lab.stop();
     context = new Context();
-    await context.plugin(apply, { path, provider, secret, tls, local, directory, supervisor, now, extended, timeoutMs,
+    await context.plugin(apply, { path, provider, secret, tls, local, directory, supervisor, now, extended, timeoutMs, temporary,
       ready: result => Object.assign(lab, result) });
   };
   t.after(async () => { await lab.stop(); await provider.close(); });

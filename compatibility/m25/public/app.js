@@ -1,5 +1,6 @@
 // Stillroom client. Private lab build; no storage of grants or credentials.
 import { projectPanel } from './projects.js';
+import { temporaryUI } from './temporary.js';
 const api = '/api/v1';
 const $ = (id) => document.getElementById(id);
 const el = $('transcript');
@@ -13,6 +14,9 @@ const state = {
   list: { items: [], next: null, q: '', archived: false },
   drafts: new Map(), pending: null, busy: false,
 };
+
+const temporary = temporaryUI(call);
+$('temporary').addEventListener('click', closeNav);
 
 /* ---------- transport ---------- */
 async function call(method, path, body) {
@@ -168,6 +172,7 @@ function openEvents(id) {
 
 /* ---------- denied ---------- */
 function clearPrivateState() {
+  temporary.reset();
   closeEvents();
   navigation++; listVersion++;
   state.list = { items: [], next: null, q: '', archived: false };
@@ -592,7 +597,7 @@ async function boot() {
   document.body.dataset.view = 'signed-in';
   document.querySelector('.app').removeAttribute('aria-hidden');
   $('user-name').textContent = me.name;
-  if (!caps.modes.length && !caps.projects) {
+  if (!caps.modes.length && !caps.projects && !caps.temporaryChat) {
     $('new-chat').disabled = true;
     denied();
     banner('Personal chat is not available for this account.', 'error', { href: `${api}/login`, label: 'Sign in' });
@@ -607,6 +612,12 @@ async function boot() {
   }
   sel.hidden = (caps.models ?? []).length === 0;
   startConversation(null);
+  temporary.enable(caps.temporaryChat);
+  if (!caps.modes.length && !caps.projects) {
+    $('chat-title').textContent = 'Temporary Chat only';
+    $('archive-toggle').hidden = $('history').hidden = true;
+    welcome.querySelector('p').textContent = 'Choose Temporary Chat to begin. Persistent history is unavailable.';
+  }
   if (caps.projects) {
     $('projects').hidden = false;
     $('member-id').textContent = me.member;

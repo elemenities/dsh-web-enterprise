@@ -11,7 +11,7 @@
 | [M24](../../.agents/prompts/milestones/M24.md) | Runtime + data + security · L | M22 and M23 for integration | [A–D private experiment](../verification/M24.md): Cordis worker, separate stores, reversible synthetic migration and fenced first send. No product transition; M23.E and enterprise gates remain open. |
 | [M25](../../.agents/prompts/milestones/M25.md) | Identity + API + UI + QA · L | M24 | [A–E private checkpoint](../verification/M25.md): synthetic OIDC, scoped API, SSE, independent Chrome UI and actual native Chat across two domains. No production integration or later capabilities. |
 | [M26](../../.agents/prompts/milestones/M26.md) | Runtime + project owners · L | M25 | [A–D private checkpoint](../verification/M26.md): independent grants, constrained Standard, registered projects and browser journeys. One supervisor, no shipped activation. |
-| [M27](../../.agents/prompts/milestones/M27.md) | Privacy + runtime · L | M25, independent of M26 | A sink register → B ephemeral execution and C expiry UX → D marker audit. |
+| [M27](../../.agents/prompts/milestones/M27.md) | Privacy + runtime · L | M25, independent of M26 | [A–D private checkpoint](../verification/M27.md): disposable native Chat, bounded rejoin and marker audit. No production enablement. |
 | [M28](../../.agents/prompts/milestones/M28.md) | Admin + UX + operations · L | M25 and each enabled M26/M27 branch | A scoped roles → B quotas/audit and C UI → D integration review. |
 | [M29](../../.agents/prompts/milestones/M29.md) | Release + independent QA/security · L | Prior evidence or proven exclusions | A immutable inputs → B restore and C separate maintenance rehearsals → D decision. No deployment. |
 

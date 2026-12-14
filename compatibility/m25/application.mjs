@@ -6,12 +6,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Chat } from './chat.mjs';
 import { Identity } from './identity.mjs';
+import { Rooms } from '../m27/rooms.mjs';
 import { oidc } from './oidc.mjs';
 import { answer, base, capabilities, checked, empty, Failure, id, listing, localLogin, membership,
   projectChange, projectGrants, projectName, requireThat, send, update, upload } from './contract.mjs';
 
 const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']],
-  ['/projects.js', ['projects.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
+  ['/projects.js', ['projects.js', 'text/javascript']], ['/temporary.js', ['temporary.js', 'text/javascript']],
+  ['/style.css', ['style.css', 'text/css']]]);
+const temporaryMessage = send.omit({ project: true });
 const resources = new Map([
   ['GET history', 'history'], ['GET events', 'events'], ['POST messages', 'send'], ['POST cancel', 'cancel'],
   ['PATCH ', 'update'], ['DELETE ', 'delete'], ['POST answer', 'answer'],
@@ -91,6 +94,7 @@ export async function apply(ctx, config) {
   }
   const chat = new Chat({ db, path, supervisor, audit, timeoutMs: config.timeoutMs });
   const { projects } = chat;
+  const rooms = new Rooms({ policy: config.temporary, identities: supervisor.identities, audit });
   let origin, identity, streams = 0;
   const server = createServer({ ...tls, requestTimeout: 10_000, headersTimeout: 5000, maxHeaderSize: 8192 }, async (req, res) => {
     const requestId = randomUUID();
@@ -143,6 +147,15 @@ export async function apply(ctx, config) {
       };
       const principal = who();
       actor = { tenant: principal.tenant, owner: principal.user };
+      // No prompt body is parsed on the temporary path until the caller
+      // has a live, attested worker. Admission accepts an empty object only.
+      const temp = config.temporary && /^\/temporary(?:\/([^/]+)(?:\/(messages|events))?)?$/.exec(route);
+      if (temp) {
+        operation = 'temporary';
+        const target = temp[1] && checked(id, temp[1]);
+        if (target) rooms.get(principal, target);
+        resource = target;
+      }
       const input = write ? await body(req) : undefined;
       if (write) who();
       let value;
@@ -154,12 +167,41 @@ export async function apply(ctx, config) {
         operation = 'logout';
         checked(empty, input);
         identity.logout(req, res);
+        await rooms.logout(principal);
       } else if (route === '/capabilities' && !write) {
         operation = 'capabilities';
-        value = capabilities(principal);
+        value = capabilities(principal, rooms.available);
       } else if (route === '/models' && !write) {
         operation = 'models';
-        value = { models: capabilities(principal).models };
+        value = { models: capabilities(principal, rooms.available).models };
+      } else if (temp) {
+        if (!resource && !write) {
+          operation = 'temporary.rejoin';
+          value = rooms.describe(principal);
+          resource = value.id;
+        } else if (!resource && req.method === 'POST') {
+          operation = 'temporary.open';
+          checked(empty, input);
+          value = await rooms.open(who);
+          resource = value.id;
+        } else if (temp[2] === 'messages' && req.method === 'POST') {
+          operation = 'temporary.send';
+          const message = checked(temporaryMessage, input);
+          requireThat(message.mode === 'chat', 403, 'denied');
+          await rooms.send(who, resource, message);
+        } else if (temp[2] === 'events' && !write) {
+          operation = 'temporary.events';
+          requireThat(streams < 12, 429, 'busy');
+          streams++;
+          try {
+            audit(requestId, { ...actor, id: resource }, operation, 'admitted');
+            return await rooms.events(who, resource, req.headers['last-event-id'], res, publish);
+          } finally { streams--; }
+        } else if (resource && !temp[2] && req.method === 'DELETE') {
+          operation = 'temporary.stop';
+          checked(empty, input);
+          await rooms.stop(who(), resource);
+        } else throw new Failure(405, 'not_allowed');
       } else if (config.extended && (route === '/projects' || route.startsWith('/projects/'))) {
         const parts = /^\/projects(?:\/([^/]+)(?:\/(members|files)(?:\/([^/]+))?)?)?$/.exec(route);
         requireThat(parts, 404, 'not_found');
@@ -250,6 +292,7 @@ export async function apply(ctx, config) {
     identity?.close();
     server.close();
     server.closeAllConnections();
+    await rooms.close();
     await chat.close();
     db.close();
   }, 'private-chat.shutdown');
@@ -259,5 +302,5 @@ export async function apply(ctx, config) {
   provider.origin = origin;
   const client = oidc({ issuer: provider.issuer, origin, secret });
   identity = new Identity({ db, origin, client, directory, local, now });
-  ready({ origin, chat, db });
+  ready({ origin, chat, db, rooms });
 }

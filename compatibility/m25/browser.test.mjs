@@ -24,8 +24,9 @@ test('Chrome: desktop, mobile, two users, administrator, cancellation and revoca
       if (req.resourceType() === 'fetch') {
         data.push(req.response().then(async response => {
           assert.equal(response.headers()['content-type'], 'application/json');
-          clean(await response.text());
-          return new URL(response.url()).pathname;
+          const path = new URL(response.url()).pathname;
+          clean(await response.text(), path === '/api/v1/me' ? '/me' : undefined);
+          return path;
         }));
       }
     });

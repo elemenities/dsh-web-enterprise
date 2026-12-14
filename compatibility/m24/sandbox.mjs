@@ -29,20 +29,23 @@ const restricted = uid => ['--pull=never', '--network=none', '--read-only', '--c
 
 // Development driver. No daemon access, launch options, mount sources, host
 // paths or native identifiers are accepted from a browser or an RPC payload.
-export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), managed = false } = {}) {
+export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), managed = false, temporary = false } = {}) {
+  assert.ok(!temporary || (!sdk && !managed));
   assert.ok([41001, 41002].includes(uid));
   assert.match(session, /^[0-9a-f-]{36}$/);
   const base = mkdtempSync(join(root, 'work/probe-'));
   const store = randomUUID();
   const state = join(base, 'state');
   const code = join(base, 'probe');
-  for (const path of [state, join(state, 'work')]) {
+  for (const path of temporary ? [] : [state, join(state, 'work')]) {
     mkdirSync(path, { mode: 0o700 });
     execFileSync('setfacl', ['-m', `u:${uid}:rwx`, path]);
   }
   const marker = randomUUID();
-  writeFileSync(join(state, 'work/marker'), marker);
-  execFileSync('setfacl', ['-m', `u:${uid}:r`, join(state, 'work/marker')]);
+  if (!temporary) {
+    writeFileSync(join(state, 'work/marker'), marker);
+    execFileSync('setfacl', ['-m', `u:${uid}:r`, join(state, 'work/marker')]);
+  }
   mkdirSync(code);
   for (const file of sdk ? ['fixture.mjs'] : ['fixture.mjs', 'worker.mjs', 'service.mjs']) {
     copyFileSync(join(import.meta.dirname, file), join(code, file));
@@ -51,6 +54,12 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
   const plugin = name => ({ id: `m24-${name}`, name: `file:///opt/runtime/probe/${name}.mjs` });
   const patch = [
     { id: 'agent-preset-registry', config: { default: 'chat' } },
+    ...temporary ? [
+      { id: 'session-query-sqlite', config: { openAt: 'never', path: ':memory:' } },
+      { id: 'preset-chat', config: { id: 'chat', order: 2, plugins: [
+        { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'You are a chat assistant.', complete: true, includeRuntimeContext: false } },
+      ] } },
+    ] : [],
     // Keep the supported Standard mount, not its default shell, instructions,
     // workflow or delegation bundles. The worker contributes one scoped tool.
     ...sdk ? [] : [{ id: 'preset-standard', config: { id: 'standard', order: 1, plugins: [
@@ -63,9 +72,17 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
   ];
   writeFileSync(join(code, 'patch.json'), JSON.stringify(patch));
   execFileSync('chmod', ['-R', 'a+rX', code]);
-  const storage = mount(state, '/state', 'readonly=false');
+  const storage = temporary ? [
+    '--tmpfs', `/state:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=${uid},gid=${uid}`,
+    '--log-driver', 'none', '--ulimit', 'core=0:0',
+  ] : mount(state, '/state', 'readonly=false');
   let running;
   t.after(async () => {
+    if (temporary) {
+      if (running?.ready) await running.kill();
+      rmSync(base, { recursive: true, force: true });
+      return;
+    }
     await running?.stop();
     // Only the fixture uid can remove private directories that it created.
     // The sole writable bind is the fresh scratch area, never the checkout.
@@ -76,7 +93,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
   // The source is mounted read-only. No tar extraction, symlink traversal,
   // ownership changes, or host writes chosen by a native session or filename.
   function snapshot(destination) {
-    assert.ok(!running);
+    assert.ok(!running && !temporary);
     assert.ok(realpathSync(destination).startsWith(join(root, 'work') + '/'));
     assert.deepEqual(readdirSync(destination), []);
     const rows = JSON.parse(docker('run', '--rm', ...restricted(uid), ...node,
@@ -126,7 +143,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
 
   // Offline fault injection on this fixture only; no history is deleted.
   function detachRegistry() {
-    assert.ok(!running);
+    assert.ok(!running && !temporary);
     const file = '/state/dsh/storages/workspace.json';
     const move = (from, to) => docker('run', '--rm', ...restricted(uid), ...storage, image, '/usr/bin/mv', from, to);
     move(file, file + '.held');
@@ -139,7 +156,8 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
     assert.match(session, /^[0-9a-f-]{36}$/);
     assert.ok(mode === 'chat' || mode === 'standard');
     assert.ok(managed ? /^(?:new|retired|[0-9a-f-]{36})$/.test(workspace) : workspace === 'personal' && session === initial && !manage);
-    preflight(workspace);
+    if (temporary) assert.equal(mode, 'chat');
+    else preflight(workspace);
     const name = 'm24-' + randomUUID();
     const key = join(base, name);
     const capability = randomBytes(32).toString('hex');
@@ -150,10 +168,13 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
     const args = ['run', '--name', name, '--init', '--interactive', '--rm', ...restricted(uid), ...storage,
       ...mount(join(root, 'runtime/node_modules'), '/opt/runtime/node_modules'), ...mount(code, '/opt/runtime/probe'),
       ...node, ...sdk ? [] : mount(key, '/run/m24'),
-      '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m', '--workdir', '/state/work',
+      '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m', '--workdir', temporary ? '/state' : '/state/work',
       '-e', 'HOME=/state', '-e', 'DSH_HOME=/state/dsh', '-e', 'DSH_AGENTS_HOME=/state/agents', '-e', 'DSH_PERMISSION_MODE=read-only',
       '-e', 'NARB_DISABLE_NATIVE_CACHE=1', '-e', 'DSH_TELEMETRY_DISABLED=1', '-e', `M24_SESSION=${session}`,
-      '-e', `M26_MODE=${mode}`, '-e', `M26_WORKSPACE=${workspace}`, '-e', `M26_MANAGE=${Number(manage)}`, image,
+      '-e', `M26_MODE=${mode}`, '-e', `M26_WORKSPACE=${workspace}`, '-e', `M26_MANAGE=${Number(manage)}`,
+      ...temporary ? ['-e', 'M27_TEMPORARY=1', '-e', 'DSH_TELEMETRY_MODE=DISABLED'] : [], image,
+      // The container's own watchdog survives loss of the controller/stdio.
+      ...temporary ? ['/usr/bin/timeout', '-s', 'KILL', '30s'] : [],
       '/usr/bin/node', '/opt/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '--profile', 'sdk-preset',
       '--patch', '/opt/runtime/probe/patch.json'];
     const child = spawn('docker', [...endpoint, ...args], {
@@ -182,14 +203,14 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
     child.stdin.on('error', () => abort(new Error('worker disconnected')));
     createInterface({ input: child.stderr }).on('line', line => {
       if (line.startsWith('M24 ')) observations.push(JSON.parse(line.slice(4)));
-      else if (/error|failed|denied|refused|unexpected/i.test(line)) diagnostic = (diagnostic + line + '\n').slice(0, 1000);
+      else if (!temporary && /error|failed|denied|refused|unexpected/i.test(line)) diagnostic = (diagnostic + line + '\n').slice(0, 1000);
     });
     createInterface({ input: child.stdout }).on('line', line => {
       let frame;
       try { frame = JSON.parse(line); } catch { return abort(new Error('invalid worker frame')); }
       if (frame.method === 'ready' && frame.params.sessionId === session) return ready.resolve();
       if (frame.method) {
-        notifications.push(frame);
+        if (!temporary) notifications.push(frame);
         for (const listener of listeners) listener(frame);
         if (frame.method === 'delta') {
           delta?.resolve(frame.params);
@@ -228,6 +249,12 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
         .map(entry => ({ target: entry.Destination, writable: entry.RW }));
       const processes = docker('top', name, '-eo', 'pid').split('\n').slice(1).map(line => Number(line.trim()));
       for (const pid of processes) pids.set(pid, processBirth(pid));
+      if (temporary) {
+        const config = JSON.parse(docker('inspect', '--format', '{{json .HostConfig}}', name));
+        return { live, children: processes.length, mounts, isolation: observations.find(row => row.kind === 'isolation'),
+          tmpfs: Object.keys(config.Tmpfs), log: config.LogConfig.Type, core: config.Ulimits.find(row => row.Name === 'core')?.Hard,
+          readOnly: config.ReadonlyRootfs, network: config.NetworkMode, autoRemove: config.AutoRemove };
+      }
       const observed = docker('exec', name, '/usr/bin/cat', '/state/work/marker');
       assert.equal(observed, marker);
       return { live, children: processes.length, mounts, marker: observed,
@@ -252,5 +279,5 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
     }
     return running;
   }
-  return { launch, session, store, snapshot, detachRegistry };
+  return { launch, session, store, snapshot, detachRegistry, ...(temporary && { scratch: base }) };
 }

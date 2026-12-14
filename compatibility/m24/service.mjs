@@ -68,6 +68,9 @@ export function bind(ctx, sessionId, notify) {
 
   return async function call(method, params) {
     const allowed = fields.get(method);
+    if (process.env.M27_TEMPORARY && !['stat', 'create', 'prompt', 'flush', 'cancel'].includes(method)) {
+      throw new Error('temporary command refused');
+    }
     if (!allowed || !params || typeof params !== 'object' || Array.isArray(params) ||
         Object.keys(params).length !== allowed.length || !allowed.every(key => Object.hasOwn(params, key))) {
       throw new Error('unexpected command or arguments');

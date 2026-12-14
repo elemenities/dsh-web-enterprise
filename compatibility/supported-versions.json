@@ -121,6 +121,17 @@
     "verification": "bash compatibility/m25/verify.sh --projects",
     "cutover": "BLOCKED"
   },
+  "privateTemporaryExperiment": {
+    "milestone": "M27",
+    "referenceCommit": "a0bc190f4621d8a7712b5c6acd07d23e689b937e",
+    "extends": "privateChatExperiment",
+    "modes": ["chat"],
+    "defaultEnabled": false,
+    "maximumLeaseSeconds": 20,
+    "workerDeadlineSeconds": 30,
+    "verification": "bash compatibility/m25/verify.sh --temporary",
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
@@ -131,7 +142,8 @@
     "docs/architecture/ADR-002-private-chat-worker.md",
     "docs/verification/M24.md",
     "docs/verification/M25.md",
-    "docs/verification/M26.md"
+    "docs/verification/M26.md",
+    "docs/verification/M27.md"
   ],
   "limitations": [
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
@@ -140,7 +152,8 @@
     "M23 machine parity and synthetic profile rollback passed. Attended review, bundled-code provenance and trusted activation remain open.",
     "M24 is a private, network-disabled Chat experiment on synthetic stores, not a shipped adapter or a migration tool.",
     "M25 serves synthetic users on temporary loopback listeners only. No external issuer, live inference, host-restart guarantee or change to the shipped plugin.",
-    "M26 is an opt-in lab extension with one supervisor. No arbitrary project paths, native file/instruction access, delegation, MCP, skills, automation or Temporary Chat."
+    "M26 is an opt-in lab extension with one supervisor. No arbitrary project paths, native file/instruction access, delegation, MCP, skills, automation or Temporary Chat.",
+    "M27 is a separate synthetic, local-only temporary Chat experiment. No temporary Standard, file access, real provider or assurance about host paging, external backups or user copies."
   ],
   "rollback": {
     "referenceCommit": "e3af57591cbadf5fd79ddaa59067db6f7caa04a7",

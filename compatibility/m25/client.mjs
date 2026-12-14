@@ -2,11 +2,17 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
 export const prompt = text => ({ key: randomUUID(), text, model: 'local', mode: 'chat' });
-export const clean = text => assert.doesNotMatch(text, /(?:\/state\/|\/home\/|\/tmp\/|sessionId|cwd|proof|request\/header|agentPreset|__Host-|\.sqlite|reasoning|workspaceRegistry)/i);
+const privateData = /(?:\/state\/|\/home\/|\/tmp\/|sessionId|cwd|proof|request\/header|agentPreset|__Host-|\.sqlite|reasoning|workspaceRegistry)/i;
+export function clean(text, route) {
+  // Only /me issues a 32-byte base64url CSRF value. Its random alphabet
+  // can spell "cwd". Never print a response, cookie or SSE frame on failure.
+  const visible = route === '/me' ? text.replace(/"csrf":"[\w-]{43}"/, '"csrf":null') : text;
+  assert.ok(!privateData.test(visible), 'private data in client response');
+}
 export const fetchLocal = (url, options) => fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(20_000), ...options });
 export function sessionCookie(response) {
   const field = response.headers.getSetCookie().find(field => field.startsWith('__Host-session='));
-  assert.match(field, /^__Host-session=[\w-]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=900$/);
+  assert.ok(/^__Host-session=[\w-]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=900$/.test(field), 'invalid session cookie');
   return field.split(';')[0];
 }
 export async function signIn(lab, user = 'alice', previous = '', status = 303) {
@@ -39,7 +45,7 @@ export async function client(lab, cookie) {
     const response = await raw(route, method, data, headers);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const text = await response.text();
-    clean(text);
+    clean(text, route);
     const value = JSON.parse(text);
     assert.equal(response.status, status, `${method ?? 'GET'} ${route}: ${response.status} ${value.code ?? ''}`);
     if (status >= 400) {

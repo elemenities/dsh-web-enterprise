@@ -75,13 +75,17 @@ export function authorize(p, action, resource) {
   requireThat(canMode(p, resource.mode, !!resource.project));
   if (action === 'answer') requireThat(resource.mode === 'standard');
 }
-export function capabilities(p) {
+export function mayUseTemporary(p) {
+  return has(p, 'temporary', 'model:local');
+}
+export function capabilities(p, available = false) {
   const personal = modes.filter(mode => canMode(p, mode));
   const projects = has(p, 'project.list', 'project.read');
-  const eligible = personal.length > 0 || projects;
+  const temporaryChat = available && mayUseTemporary(p);
+  const eligible = personal.length > 0 || projects || temporaryChat;
   const can = key => eligible && p.grants.has(key);
   return { personalChat: personal.includes('chat'), search: can('search'), create: can('create') && can('send'),
     send: can('send'), update: can('update'), delete: can('delete'), models: can('model:local') ? [model] : [],
-    modes: personal, temporaryChat: false, personalAgent: personal.includes('standard'), projects,
+    modes: personal, temporaryChat, personalAgent: personal.includes('standard'), projects,
     createProject: projects && can('project.create') };
 }

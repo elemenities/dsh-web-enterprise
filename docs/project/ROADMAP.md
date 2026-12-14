@@ -10,7 +10,7 @@ Use the [task graph](TASK-GRAPH.md) to open one checkpoint and the [dispatch pro
 | M24 | 1–2 | Prove isolation and recovery: SDK-vs-native worker experiment; tenant/identity mapping; idempotent migration dry run + rollback | SEC-08 + FORK-08 evidence before data cutover | [Private synthetic rehearsal only; no integration or cutover](../verification/M24.md) |
 | M25 | 2 | Personal Chat end to end: OIDC, scoped RBAC, independent SPA, draft→send→stream→resume for two isolated users | CHAT/UX-C/API gates; admin without content | [Isolated browser and native Chat checkpoint; synthetic identity and model only](../verification/M25.md) |
 | M26 | 3 | Agent and Projects: independent grants, managed project files, concurrent writers | AGENT/PROJ/ROLE-05 gates | [Private Standard and managed project checkpoint; fenced writers, text-only storage](../verification/M26.md) |
-| M27 | 4 | Temporary Chat: separate retention, sink sweep after TTL/crash | TMP-01–08, ROLE-04, UX-C08 | proposed |
+| M27 | 4 | Temporary Chat: separate retention, sink sweep after TTL/crash | TMP-01–08, ROLE-04, UX-C08 | [Private temporary Chat checkpoint; default off](../verification/M27.md) |
 | M28 | 5 | Enterprise management and UX: scoped admin, audit, quotas, accessibility, bounded benchmarks | UI-03/04/05, ROLE-10/11 | proposed |
 | M29 | 6 | Release and upgrade rehearsal: immutable artifact, CI, backup/restore + rollback, support matrix | all applicable gates re-run; explicit scoped human approval | proposed |
 

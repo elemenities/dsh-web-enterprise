@@ -241,6 +241,19 @@ dialog [role=alert] { color: var(--danger); }
 dialog input { margin-top: .5rem; width: 100%; }
 #choices { flex-wrap: wrap; }
 
+#room { width: min(42rem, 94vw); max-height: 95dvh; padding: 1.2rem; }
+#room[open] { display: flex; flex-direction: column; gap: .75rem; }
+#room h2, #room p { margin: 0; }
+#temp-notice, #temp-status { font-size: .88rem; color: var(--ink-soft); }
+#temp-status { color: var(--forest-deep); font-weight: 600; }
+#temp-feed { display: flex; flex-direction: column; gap: .65rem; overflow: auto; }
+#temp-feed .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+#temp-message { width: 100%; background: var(--linen); border: 1px solid var(--line); padding: .7rem;
+  font: inherit; border-radius: var(--radius); resize: vertical; }
+#temp-form { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+#room .room-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+#room .btn { font-size: .9rem; padding: .55rem .75rem; }
+
 /* ---------- mobile ---------- */
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }

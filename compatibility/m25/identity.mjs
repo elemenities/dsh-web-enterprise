@@ -39,6 +39,11 @@ export class Directory {
       Array.isArray(groups) && groups.includes(item.group) && !groups.includes('suspended') &&
       !(groups.includes('admins') && groups.includes('employees')));
     const grants = new Set();
+    if (item.group !== 'admins' && item.environmentEnabled && item.nativeChat && item.temporary &&
+        item.grants.includes('temporary') && !item.denied?.includes('temporary')) {
+      grants.add('temporary');
+      if (item.grants.includes('model:local') && !item.denied?.includes('model:local')) grants.add('model:local');
+    }
     if (item.group !== 'admins' && item.environmentEnabled && item.persistent) {
       for (const grant of item.grants) {
         if (item.denied?.includes(grant)) continue;

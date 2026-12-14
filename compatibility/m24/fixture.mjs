@@ -22,13 +22,14 @@ export function apply(ctx) {
       if (preset !== process.env.M26_MODE || agent.session.header.cwd !== '/state/work' ||
           provider !== 'm24' || model !== 'local') throw new Error('selection drift');
       const names = tools.map(tool => tool.name).sort();
+      if (process.env.M27_TEMPORARY && names.length) throw new Error('temporary tools refused');
       if (preset === 'chat' ? names.some(name => !['web_search', 'web_fetch'].includes(name)) :
           names.length !== 1 || names[0] !== 'format_note') throw new Error('unexpected tools');
       const users = messages.filter(item => item.role === 'user' && item.source?.kind === 'user');
       const prompt = users.at(-1).content.findLast(block => block.type === 'text').text;
       observe({ kind: 'request', preset, provider, model, tools: names, users: users.length,
         registered: ctx.workspaceRegistry.list().some(entry => entry.sessionIds.includes(id)) });
-      let response = prompt;
+      let response = process.env.M27_TEMPORARY ? `${prompt} · ${crypto.randomUUID()}` : prompt;
       if (preset === 'standard' && (prompt.startsWith('note:') || prompt === 'delegate')) {
         const result = messages.slice(messages.lastIndexOf(users.at(-1)) + 1).findLast(m => m.role === 'tool');
         if (!result) {
@@ -50,6 +51,7 @@ export function apply(ctx) {
       // Keep the first chunk observable across the loopback browser boundary.
       await delay(300, undefined, { signal });
       if (prompt === 'fixture:failure') throw new Error('offline fixture failure');
+      if (process.env.M27_TEMPORARY && /^fixture:failure:[0-9a-f-]{36}$/.test(prompt)) throw new Error(prompt);
       yield { type: 'text-delta', index: 0, text: response };
       yield { type: 'block-end', index: 0, block: { type: 'text', text: 'reply:' + response } };
       yield { type: 'finish', reason: { kind: 'stop' } };
