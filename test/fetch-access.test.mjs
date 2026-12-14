@@ -64,7 +64,7 @@ async function fixture(t, trustedHosts = [], sessionAccess) {
 	const grants = new Map([["shared", "owner"], ["admin-home", "admin"]]);
 	const calls = { resolve: [], policy: [], native: [], gateway: [], matches: [], lookups: [] };
 	const auth = new AuthService(new Context());
-	auth.registerPolicy((endpoint, args, principal) => { calls.policy.push({ endpoint, args, principal }); });
+	auth.registerPolicy((endpoint, args, principal) => { calls.policy.push({ endpoint, args, principal }); return true; });
 	const providers = {
 		auth: {
 			async resolveToken(token) { calls.resolve.push(token); return accounts.get(token); },
@@ -72,6 +72,7 @@ async function fixture(t, trustedHosts = [], sessionAccess) {
 			withPrincipal,
 			onSessionsRevoked: listener => auth.onSessionsRevoked(listener),
 			authorizeRpc: (endpoint, args) => auth.authorizeRpc(endpoint, args),
+			get rpcPolicyGeneration() { return auth.rpcPolicyGeneration; },
 		},
 		authDirectory: { listGroupsOf: () => [] },
 		sessionAccess: sessionAccess ?? { canWrite: (principal, id) => grants.get(id) === principal.userId },
@@ -103,7 +104,9 @@ async function fixture(t, trustedHosts = [], sessionAccess) {
 	}
 	async function mounted(url, method, options) {
 		const { headers, body, peer } = request(url, method, options);
-		const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(body)]), { url, method, headers });
+		const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(body)]), {
+			url, method, headers, socket: { remoteAddress: options?.remoteAddress ?? "127.0.0.1", encrypted: headers.host === trustedHost },
+		});
 		const reply = options?.reply ?? new Reply();
 		await route.handler(req, reply, peer);
 		if (reply.destroyed) return;
@@ -201,6 +204,8 @@ const hostFamilies = [...pluginFamilies, ...referenceFamilies, ...Object.entries
 		"getNotifications", "getNotificationContent", "reportNotificationEvent"],
 	connectorAccounts: ["start", "cancel"],
 	mcpManager: ["probe", "restart"],
+	messageFeedback: ["list", "put", "delete"],
+	sessionFeedback: ["record"],
 })];
 const hostRpcs = [...boundRefusals, ...hostFamilies.flatMap(([ns, methods]) => methods.map(method => `${ns}/${method}`))];
 const referenceRpcs = referenceFamilies.map(([ns, [method]]) => `${ns}/${method}`);
@@ -318,12 +323,12 @@ test("host endpoints refuse every web account before Fetch, RPC policy or interc
 		const path = `/api/${endpoint}`;
 		assert.equal((await f.direct(path, "POST")).status, 404);
 		assert.deepEqual(f.calls.lookups.splice(0), [path]);
-		assert.deepEqual(f.calls.matches.splice(0), [endpoint]);
+		assert.deepEqual(f.calls.matches, []);
 	}
 	noDispatch(f.calls);
 });
 
-test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not body method", async t => {
+test("mounted picker needs a loopback peer and authority; unreviewed siblings never dispatch", async t => {
 	const f = await fixture(t, [trustedHost]);
 	const picker = ["directoryPicker/pick", "directoryPicker/list", "directoryPicker/createDirectory"];
 	const args = { request: { sessionId: "shared" } };
@@ -334,6 +339,10 @@ test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not
 		const response = await post(endpoint, trustedHost);
 		assert.equal(response.status, 403);
 		assert.equal(await response.text(), "forbidden");
+		const remote = await f.mounted(`/api/${endpoint}`, "POST", {
+			remoteAddress: "192.0.2.1", headers: { host, "x-forwarded-for": "127.0.0.1" }, body: "{}",
+		});
+		assert.equal(remote.status, 403);
 	}
 	noDispatch(f.calls);
 	assert.deepEqual(f.calls.resolve, []);
@@ -349,12 +358,59 @@ test("mounted picker stays loopback-only; ordinary siblings dispatch by URL, not
 		assert.equal(invocation.peer, f.peer);
 	}
 	for (const endpoint of picker) await allowed(endpoint, host);
-	await allowed("terminalOther/list", trustedHost);
-	await allowed("settingsOther/openSettingsDocument", trustedHost);
-	for (const endpoint of hostSiblings) await allowed(endpoint, trustedHost, "actionCards/act");
-	for (const method of referenceRpcs) await allowed("session/observeSession", trustedHost, method);
-	await allowed("session/observeSession", trustedHost, "pluginManager/installBundle");
+	for (const endpoint of ["terminalOther/list", "settingsOther/openSettingsDocument", ...hostSiblings,
+		"session/observeSession", "session/search", "authAdmin/future", "sessionAccessRemote/future"]) {
+		await refused(await post(endpoint, trustedHost, "session/list"), 403);
+	}
 	noDispatch(f.calls);
+});
+
+test("history, status, question and administration calls recheck authority after policy and gateway waits", async t => {
+	for (const [endpoint, args] of [
+		["session/events", { request: { address: { kind: "session", sessionId: "shared" } } }],
+		["session/page", { request: { address: { kind: "subagent", parentSessionId: "shared", childSessionId: "child", mode: "unknown" } } }],
+		["session/wait", { request: { sessionId: "shared" } }],
+		["sessionStatus/mark", { sessionId: "shared" }],
+		["userQuestions/answer", { agentId: "shared", callId: "pending", answer: "yes" }],
+		["authAdmin/users", {}],
+	]) {
+		for (const phase of ["policy", "success", "error", "provider"]) {
+			const f = await fixture(t);
+			const barrier = gate();
+			f.providers.sessionAccess.canRead = (principal, id) => f.grants.get(id) === principal.userId;
+			f.providers.sessionAccess.shareView = id => f.grants.get(id);
+			if (phase === "policy") f.auth.registerPolicy(barrier.pause);
+			f.providers.typertGateway.invoke = async call => {
+				f.calls.gateway.push(call);
+				await barrier.pause();
+				if (phase === "error") throw new Error("secret");
+				return receipt;
+			};
+			const pending = f.mounted(`/api/${endpoint}`, "POST", { body: JSON.stringify(settingsWire(endpoint, args)) });
+			await barrier.started;
+			if (phase === "provider") await f.replace("authDirectory");
+			else if (endpoint === "authAdmin/users") f.accounts.set("owner", { userId: "owner", roles: [] });
+			else if (endpoint === "session/page") f.grants.set("child", "other");
+			else f.grants.delete("shared");
+			barrier.release();
+			await refused(await pending, phase === "provider" ? 503 : 403);
+			assert.equal(f.calls.gateway.length, phase === "policy" ? 0 : 1);
+		}
+	}
+});
+
+test("session list projects current rows only; no native paging metadata or malformed envelope escapes", async t => {
+	const f = await fixture(t);
+	const access = f.providers.sessionAccess;
+	access.prepareWorkspaceList = async () => {};
+	access.canRead = (_, id) => id === "shared";
+	access.filterRows = (p, rows) => rows.filter(row => access.canRead(p, row.sessionId));
+	const list = () => f.mounted("/api/session/list", "POST", { body: JSON.stringify(settingsWire("session/list", {})) });
+	const row = { sessionId: "shared" };
+	f.providers.typertGateway.invoke = () => ({ items: [row, { sessionId: "foreign" }], hasMore: true, total: 12 });
+	assert.deepEqual((await (await list()).json()).result.value, { items: [row] });
+	f.providers.typertGateway.invoke = () => ({ secret: "malformed" });
+	await refused(await list(), 503);
 });
 
 test("mounted dynamic inventory preserves readable rows in order and rechecks membership", async t => {
@@ -1014,7 +1070,7 @@ for (const dispatcher of ["direct", "mounted"]) {
 	});
 }
 
-test("the body limit and GET/HEAD body rejection run before dispatch; unrelated RPCs keep the fallback", async t => {
+test("the body limit and GET/HEAD body rejection run before dispatch; unrelated RPCs are closed", async t => {
 	const f = await fixture(t);
 	f.register(zip, ["GET", "HEAD"]);
 	for (const verb of ["GET", "HEAD"]) {
@@ -1030,9 +1086,8 @@ test("the body limit and GET/HEAD body rejection run before dispatch; unrelated 
 	assert.deepEqual(f.calls.resolve, []);
 	await f.release.authDirectory();
 	const sibling = await f.mounted("/api/fileUploads/sibling", "POST", { peer: undefined, body: JSON.stringify({ payload: { args } }) });
-	assert.deepEqual((await sibling.json()).result, { ok: true, value: receipt });
-	assert.equal(f.calls.gateway[0].method, "sibling");
-	assert.equal(f.calls.gateway[0].peer, f.peer);
+	await refused(sibling, 403);
+	noDispatch(f.calls);
 });
 
 const mutations = {

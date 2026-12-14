@@ -64,16 +64,27 @@
     "status": "HOLD",
     "policyHolds": ["account-callback", "mcp-callback"]
   },
+  "localRegression": {
+    "milestone": "M22",
+    "profile": "web",
+    "status": "GO",
+    "scope": "loopback, one trust domain, no deployment approval",
+    "policyHolds": [],
+    "runtimeLockSha256": "0aabba825851ee5c640a1e8d4729129a9101e74743080d53be03739c8ba564ea",
+    "profileLockSha256": "93732ee4ddbc03d410f3c4c7b6f9c03eb7e62b7d8d821a2c2e565ccfb83183ef",
+    "packedPluginIntegrity": "sha512-PYy9xWn1TpjCrF3tt1IBm9fsa06ECRE1gOW6oOwW7sK/YjXg8WBljYplaVZeKnZ35DiwXYMzO8hEWeDasDZYEA=="
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
     "docs/analysis/2026-12-14-repository-and-milestones.md",
-    "docs/verification/M21.md"
+    "docs/verification/M21.md",
+    "docs/verification/M22.md"
   ],
   "limitations": [
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
     "The peer probe uses the supported launcher, not standalone pnpm resolution. The profile lock embeds a disposable absolute path.",
-    "The M21.E regression completed under two callback policy holds; this is not a supported pairing.",
+    "M21.E held two callbacks. M22 withdrew both providers in the tested profile; this is not a supported pairing.",
     "Bundled-code provenance, reproducible builds and rollback rehearsal are unresolved."
   ],
   "rollback": {

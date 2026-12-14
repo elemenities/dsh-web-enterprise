@@ -39,11 +39,11 @@ export const directCases = [
   },
   {
     id: 'account-callback', kind: 'conditional', path: '/oauth/callback', auth: null, responder: 'middleware',
-    evidence: 'account/deepseek-account/src/index.ts:800 — idle listeners only; active OAuth unexercised', blockers: ['callback-scope'],
+    evidence: 'Account owner and sign-in adapter withdrawn: provider snapshot, unary absence, rejected initiation and checkRetiredCallbacks on boot and restart', blockers: [],
   },
   {
     id: 'mcp-callback', kind: 'conditional', path: '/mcp/oauth/callback/', auth: null, responder: 'middleware',
-    evidence: 'mcp/mcp-client/src/oauth.ts:194 — idle listeners only; active OAuth unexercised', blockers: ['callback-scope'],
+    evidence: 'MCP fleet and connector accounts withdrawn: provider snapshot, unary absence, rejected initiation and checkRetiredCallbacks including the 64-hex suffix', blockers: [],
   },
 ];
 

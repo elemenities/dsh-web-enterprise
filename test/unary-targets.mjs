@@ -7,14 +7,14 @@ const move = sessionId => ({ request: { sessionId, workspaceId: sessionId === 'm
 export const targets = [
   ...['commands/list', 'goals/get', 'agentPresets/composed'].map(id => [id, agent, true]),
   ['sessionAccessRemote/sessionAccess', session, true],
-  ...['skills/list', 'messageFeedback/list'].map(id => [id, named, true]),
+  ['skills/list', named, true],
   ['commands/execute', id => ({ ...agent(id), line: '/unused', submittedAttachments: [] })],
   ['agentPresets/select', id => ({ ...agent(id), agentPreset: 'minimal' })],
   ['agentTeams/setEnabled', id => ({ ...agent(id), enabled: false })],
   ['goals/create', id => ({ ...agent(id), request: { objective: 'unused' } })],
   ['goals/edit', id => ({ ...agent(id), ref: {}, request: { maxGoalRounds: 1 } })],
   ...['pause', 'resume', 'complete', 'clear'].map(verb => [`goals/${verb}`, id => ({ ...agent(id), ref: {} })]),
-  ...['messageFeedback/put', 'messageFeedback/delete', 'sessionFeedback/record', 'permissionPresets/set',
+  ...['permissionPresets/set',
     'workspace/archiveSession', 'workspace/unarchiveSession', 'workspace/pinSession', 'workspace/unpinSession'].map(id => [id, named]),
   ['workspace/insertSessionBefore', move],
 ];

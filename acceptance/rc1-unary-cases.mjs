@@ -71,7 +71,7 @@ admin('createUser', ['username', 'displayName', 'password', 'roles'], users, 're
 admin('updateUser', ['userId', 'patch'], `${users} on userId`, 'requirePermission; provider applies allowed fields and revokes disabled logins', packed('admission: disable, revoke and restore'));
 admin('setUserPassword', ['userId', 'password'], `${users} on another userId`, 'requirePermission and self-target check before reset and revocation', local(1275, 'Would invalidate all target logins'));
 admin('deleteUser', ['userId'], `${users} on another userId`, 'requirePermission and self-target check before account and membership removal', local(1289, 'Would delete a fixture account'));
-admin('changeOwnPassword', ['current', 'next'], 'acting principal only', 'requirePrincipal supplies userId; provider verifies current password before rotation', local(1302, 'Would revoke the acting logins'));
+admin('changeOwnPassword', ['current', 'next'], 'acting principal only', 'Verify current password, revoke all logins and acknowledge completion without returning account data', packed('admission: bad password, rotation, two logins invalidated and new login'));
 const roleEdit = packed('browser admin: unassigned role edit preserves hidden legacy permissions');
 admin('roles', [], users, 'requirePermission before returning role views; forbidden otherwise', roleEdit);
 admin('permissions', [], roles, 'requirePermission before returning the closed permission catalog', roleEdit);
@@ -111,14 +111,14 @@ for (const method of ['archiveSession', 'unarchiveSession', 'pinSession', 'unpin
 }
 workspace('archiveAllSessions', ['request'], 'bulk archive without individual writer binding', hostRefusal, deployment);
 const picker = family('directoryPicker', 'ui-directory-picker-browse/native', 'directoryPickerController');
-const pickerGuard = 'Carrier requires loopback Host, not admin or loopback client IP; trusted nonloopback gets 403';
+const pickerGuard = 'Carrier requires both a loopback socket and loopback Host; forwarded headers cannot grant access';
 picker('list', ['path'], 'loopback directory listing', pickerGuard, packed('browser owner directory picker; fetch-access mounted picker'));
 picker('pick', [], 'loopback OS chooser', pickerGuard, focused('fetch-access mounted picker; dispatch harness avoids launching native UI'));
 picker('createDirectory', ['path', 'name'], 'loopback directory creation', pickerGuard, focused('fetch-access mounted picker; no native directory write'));
 
 const session = family('session', 'api/session-controller client, sidebar and conversation', 'sessionController');
-session('list', ['_request'], 'current principal, visible sessions', 'projectIndexRead filters rows and adds access fields after native listing', packed('checkVisibility live, removed and cold'));
-session('search', ['request'], 'current principal, request.query', 'projectIndexRead filters hits and snippets after bounded native search; hasMore precedes filtering', packed('checkVisibility seeded search'));
+session('list', ['_request'], 'current principal, visible sessions', 'Project live access fields and recheck returned rows through delivery', packed('checkVisibility live, removed and cold'));
+session('search', ['request'], 'unscoped native limit and metadata', hostRefusal, packed('checkVisibility denies title and content search before dispatch'));
 session('create', ['request'], 'writable request.workspaceId and optional request.sessionId', 'visibleWorkspace and authorizeNamedCreation reject hidden, read-only or foreign reuse; carrier records creator', packed('sessions, namedCreation and liveCreates'));
 const passive = family('session', 'No default direct state/wait caller in api/session-controller/src/client; rc1-sessions checkReads', 'sessionController');
 for (const method of ['state', 'wait']) {
@@ -142,10 +142,9 @@ const commands = family('commands', 'ui-commands slash menu');
 commands('list', [agent], 'reader of direct agentId', scopedRead, packed('rejectMalformedCommandTargets, membershipChanges 3-before/removed/restored, persisted 5-owner/reader/admin/outsider'));
 commands('execute', [agent, 'line', 'submittedAttachments'], 'writer of direct agentId', scopedWrite, scopedTest);
 family('skills', 'ui-skill', 'sessionSkillCatalog')('list', ['request'], 'reader of request.sessionId', scopedRead, boundReads);
-const feedback = family('messageFeedback', 'ui-message-feedback');
-feedback('list', ['request'], 'reader of request.sessionId', scopedRead, boundReads);
-for (const method of ['put', 'delete']) feedback(method, ['request'], 'writer of request.sessionId', scopedWrite, scopedTest);
-family('sessionFeedback', 'ui-message-feedback')('record', ['request'], 'writer of request.sessionId', scopedWrite, scopedTest);
+for (const id of ['messageFeedback/list', 'messageFeedback/put', 'messageFeedback/delete', 'sessionFeedback/record']) {
+  outside(id, 'absent', 'Feedback collection withdrawn', 'Host feedback', hostRefusal, deployment);
+}
 family('goals', 'ui-goal activation source')('get', [agent], 'reader of direct agentId', scopedRead, boundReads);
 for (const [method, wires, implementation] of [['create', [agent, 'request'], 'remoteExportCreate'], ['edit', [agent, 'ref', 'request']],
   ['pause', [agent, 'ref']], ['resume', [agent, 'ref']], ['complete', [agent, 'ref']], ['clear', [agent, 'ref']]]) {
@@ -169,7 +168,7 @@ family('job', 'api/job-controller client service and ui-jobs', 'jobController')(
 
 const panel = family('dynamicCordisRunner', 'ui-cordis disabled by enterprise patch');
 const runner = family('dynamicCordisRunner', 'cordis-client-runner disabled by enterprise patch');
-panel('inventory', [], 'reader of each row.agentId', 'projectIndexRead preserves only readable rows in native order', focused('fetch-access dynamic inventory projection after revocation'));
+panel('inventory', [], 'reader of each row.agentId', 'Return only readable rows in native order through delivery', focused('fetch-access dynamic inventory projection after revocation'));
 for (const method of ['stopFromPanel', 'undefineFromPanel']) panel(method, [agent, 'pluginId'], 'unbound dynamic plugin', hostRefusal, deployment);
 runner('getClientCode', [agent, 'pluginId', 'pluginRunId'], 'dynamic code', hostRefusal, deployment);
 for (const method of ['reportClientGuardFailure', 'reportRenderFailure']) {
@@ -183,11 +182,10 @@ runner('invoke', ['pluginId', 'pluginRunId', 'method', 'args'], 'active plugin r
 runner('syncInspectManifest', ['providers'], 'Host inspect directory', hostRefusal, deployment);
 
 const device = family('deviceHub', 'host/device-hub/src/client/index.ts:41-104');
-const deviceSource = line => source(`host/device-hub/src/index.ts:${line}`, 'Do not collect devices, submit identifying evidence or revoke credentials');
 device('list', [], 'Host device directory', hostRefusal, deployment);
 family('deviceHub', 'remote-connection disabled by enterprise patch')('requestLogout', ['deviceId'], 'another device login', hostRefusal, deployment);
-device('reportBrowserDetails', ['details'], 'same Peer and active interactive login', 'Requires login binding, answer interactions and presence or unbound/browser-report-unavailable; updates only that binding', deviceSource(688));
-device('reportRecognition', ['source', 'evidence'], 'same Peer and configured recognition source', 'Bound Peer, matching source, verifier and unchanged binding required; unbound or recognition-unavailable otherwise', deviceSource(713));
+device('reportBrowserDetails', ['details'], 'device reporting', 'Not an authorized web operation', focused('fetch-access unreviewed siblings'));
+device('reportRecognition', ['source', 'evidence'], 'recognition evidence', 'Not an authorized web operation', focused('fetch-access unreviewed siblings'));
 family('deepseekChatImport', 'deepseek-chat-import mixed client')('limits', [], 'Host import settings', hostRefusal, deployment);
 
 const settings = family('settings', 'ui-settings and first-run Preview Notice', 'settingsController');
@@ -239,7 +237,9 @@ const pluginTest = packed('rc1-fetch rejectPluginAccess full matrix');
 for (const [namespace, methods] of Object.entries(pluginMethods)) {
   const consumer = 'ui-plugin-manager and recommendation/card controls disabled by cordis.patch.yml';
   for (const method of methods) {
-    if (namespace === 'pluginRegistryProbe' && method === 'fastest') {
+    if (namespace === 'pluginRecommendations') {
+      outside(`${namespace}/${method}`, 'absent', consumer, 'Host profile changes', hostRefusal, pluginTest);
+    } else if (namespace === 'pluginRegistryProbe' && method === 'fastest') {
       outside('pluginRegistryProbe/fastest', 'absent', consumer, 'Host registry selection', hostRefusal, pluginTest);
     } else {
       family(namespace, consumer)(method, pluginWires[method], 'Host profile inventory, management and card actions', hostRefusal, pluginTest);
@@ -255,25 +255,13 @@ for (const [method, wires, implementation] of [['catalog', []], ['history', ['re
   ['deleteInactive', []], ['deliveryLimits', []], ['list', ['request'], 'remoteList'], ['view', ['request']]]) {
   schedule(method, wires, 'Host scheduler and delivery configuration', hostRefusal, deployment, null, implementation);
 }
-const account = family('account', 'ui-settings-account mixed client', 'deepseekAccount');
-const notifications = family('account', 'ui-account-notifications disabled by enterprise patch', 'deepseekAccount');
-const platform = 'Host Platform account, not the enterprise login';
-account('getState', [], platform, hostRefusal, deployment);
-account('getProfile', ['client'], platform, hostRefusal, deployment);
-account('getBalance', ['client'], platform, hostRefusal, deployment);
-account('hasRunningAccountTasks', [], platform, hostRefusal, deployment);
-account('startSignIn', ['client', 'callbackOrigin', 'loginSource'], platform, hostRefusal, deployment);
-account('cancelSignIn', ['attemptId'], platform, hostRefusal, deployment);
-account('signOut', ['client'], platform, hostRefusal, deployment);
-notifications('getNotifications', ['client'], platform, hostRefusal, deployment);
-notifications('getNotificationContent', ['id', 'client'], platform, hostRefusal, deployment);
-notifications('reportNotificationEvent', ['id', 'event', 'client'], platform, hostRefusal, deployment);
-const connector = family('connectorAccounts', 'ui-connector-account mixed client');
-connector('start', ['key', 'operation'], 'Host connector key', hostRefusal, deployment);
-connector('cancel', ['key', 'id'], 'Host connector attempt', hostRefusal, deployment);
-const mcp = family('mcpManager', 'No default management caller; experimental/client-ui-connectors not in web-app');
-mcp('probe', ['name'], 'Host server by name', hostRefusal, deployment, null, 'probeFromClient');
-mcp('restart', ['name'], 'Host server by name', hostRefusal, deployment);
+for (const name of ['getState', 'getProfile', 'getBalance', 'hasRunningAccountTasks', 'startSignIn', 'cancelSignIn',
+  'signOut', 'getNotifications', 'getNotificationContent', 'reportNotificationEvent']) {
+  outside(`account/${name}`, 'absent', 'Account sign-in withdrawn', 'Host Platform account', hostRefusal, deployment);
+}
+for (const id of ['connectorAccounts/start', 'connectorAccounts/cancel', 'mcpManager/probe', 'mcpManager/restart']) {
+  outside(id, 'absent', 'MCP fleet and connector accounts withdrawn', 'Host connectors', hostRefusal, deployment);
+}
 const office = family('officeKit', 'ui-sidebar-documentpreview/src/client/office/index.ts:85,108');
 office('generation', [], 'Host rendering generation', hostRefusal, deployment, null, 'getGeneration');
 office('render', [files, 'path', 'priority'], 'unbound Host file conversion', hostRefusal, deployment);

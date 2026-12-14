@@ -7,7 +7,7 @@
 **web-enterprise** 在 `web` 配置中用本地账号登录替代原生令牌登录，无需修改 dsh 源码。
 
 - 本地账号使用 scrypt 密码哈希和 Cookie 会话，支持撤销登录、停用用户和角色管理。
-- 每个账号有独立的 Personal Workspace 目录。会话列表、搜索结果、群组会话库及受支持的实时流按权限过滤。审批和提问按事件校验，仅当前可写者可答复。
+- 每个账号有独立的 Personal Workspace 目录。会话列表、群组会话库及受支持的实时流按权限过滤。网页内容搜索已停用；可在已加载的会话中按标题查找。审批和提问按事件校验，仅当前可写者可答复。
 - 群组成员可创建自己的会话，只有会话创建者可写。管理员可只读查看群组会话。
 - 在「设置 → 企业管理」中查看当前账户、群组会话或进入管理后台。
 
@@ -43,7 +43,7 @@
 
 网页端不再提供「插件」面板、插件 `@` 引用或推荐卡片。包括管理员在内的所有账号都不能通过网页插件管理接口查看或更改当前配置中的插件。历史卡片在聊天中隐藏，原始内容仍保留在会话记录中。会话右侧栏的「更多工具 → 创建你的插件」仍可起草提示。
 
-请联系主机运维人员管理插件。智能体的 `plugin_manager` 工具不受上述接口限制：在 `danger-full-access` 模式下或经会话写入者逐次批准后，它仍可更改整个配置，影响所有会话。
+请联系主机运维人员管理插件。网页配置同时禁止智能体执行 `plugin_manager`，即使会话写入者批准也不能使用。
 
 ## 会话与文件引用
 
@@ -55,11 +55,11 @@
 
 所有网页账号（包括通过回环地址访问的管理员和会话创建者）都不能使用终端、浏览工作区文件，或在主机的桌面应用中打开文件、目录和设置文档。部分入口仍可见，但操作会被拒绝。
 
-创建群组工作区时，只有 `Host` 为回环地址的请求可以使用目录选择器列出和新建目录，或调用系统原生目录选择器。这项检查不验证客户端的网络地址，也不构成文件系统沙箱。
+创建群组工作区时，只有客户端连接和 `Host` 均为回环地址的请求可以使用目录选择器列出和新建目录，或调用系统原生目录选择器。这不构成文件系统沙箱。
 
-网页管理员也不能控制部署账号、设备、连接器、导入、计划任务、MCP 服务或动态代码，不能操作未绑定的子智能体、后台任务、文档转换或批量归档。部分上游入口仍会显示。可以查看预设、权限和服务商的精简目录；切换会话预设、反馈、目标、固定和归档等操作仍要求当前会话写权限。
+网页管理员也不能控制部署账号、设备、连接器、导入、计划任务、MCP 服务或动态代码，不能操作未绑定的子智能体、后台任务、文档转换或批量归档。账号及 MCP OAuth、反馈、会话日志附加和遥测已停用。部分上游入口仍会显示。可以查看预设、权限和服务商的精简目录；切换会话预设、目标、固定和归档等操作仍要求当前会话写权限。
 
-仅在同一信任域、回环地址和根路径 `/` 的 `0.3.0-rc.1` 网页配置中验收。运行 `bash acceptance/rc1-release.sh` 并逐张检查七张截图。退出码 0 表示本次本地验收通过，2 表示回归通过但仍有待决项，1 表示检查失败或证据不完整。账号和 MCP 的活动 OAuth 回调尚未验证，不能发布。
+仅在同一信任域、回环地址和根路径 `/` 的 `0.3.0-rc.1` 网页配置中验收。运行 `bash acceptance/rc1-release.sh` 并逐张检查七张截图。退出码 0 表示本次本地验收通过，2 表示回归通过但仍有待决项，1 表示检查失败或证据不完整。本地验收不代表可以发布或跨信任域共享主机。
 
 ## 从本地源码包安装
 
@@ -72,7 +72,7 @@ archive=$(npm pack --ignore-scripts --silent)
 dsh plugin --profile web add "file:$PWD/$archive"
 ```
 
-首次启动前通过安全方式设置环境变量 `DSH_BOOTSTRAP_ADMIN_PASSWORD`，然后启动或重启：
+首次启动前通过安全方式设置环境变量 `DSH_BOOTSTRAP_ADMIN_PASSWORD`（去除首尾空白后至少 8 个字符）。新实例缺少有效密码时无法登录，不会生成并打印密码。已有账号不会因修改此变量而重置。明文 HTTP 仅限本机回环开发，不支持反向代理。启动或重启：
 
 ```bash
 dsh --profile web --host 127.0.0.1 --port 0 --no-open
@@ -122,16 +122,18 @@ Click **Continue** on the Preview Notice. The choice survives refreshes and is s
 
 **Plugin management:** No web account, including an admin, can inspect or change the profile through the plugin management API. The Plugins panel, plugin `@` references and recommendation cards are unavailable. Chat hides old cards without deleting their text from history. **More tools → Create your plugin** in the conversation's right sidebar still starts a draft.
 
-Ask the host operator to manage plugins. The separate `plugin_manager` agent tool can still change the profile for all sessions under `danger-full-access` or with a session writer's approval for each call.
+Ask the host operator to manage plugins. The web profile blocks the `plugin_manager` agent tool even with a writer's approval.
 
 **Session and file references:** No web account can use `@` completion for sessions, subagents, files or folders, drag a session into the composer or use **Add to chat** from the file menu. If an old draft won't send, remove its reference chips and retype them as plain text. `/` commands, uploads and authorized history reads remain available.
 
 A literal `dsh-session:` link can still be saved or sent to a model. The default web profile no longer attaches another session's contents automatically. Existing messages, snapshots, spill files and exports are not redacted.
 
-**Web access to the host:** The web profile blocks terminals, workspace file browsing and opening files, folders or settings documents in desktop apps, even for admins and session creators on loopback. Some controls may remain visible but refuse the action. The group workspace picker can still list and create directories or use the native folder chooser when the `Host` header names a loopback address. This checks the header, not the client's network address, and is not a filesystem sandbox.
+**Web access to the host:** The web profile blocks terminals, workspace file browsing and opening files, folders or settings documents in desktop apps, even for admins and session creators on loopback. Some controls may remain visible but refuse the action. The group workspace picker can list and create directories or open the native chooser only when both the socket peer and `Host` are loopback. This is not a filesystem sandbox.
 
-Web administrators cannot manage deployment accounts, devices, connectors, imports, schedules, MCP servers or dynamic code. Unbound child and job controls, document conversion and bulk archive are blocked. Some upstream controls may still appear. Users can read limited preset, permission and provider catalogs. Changing a session's preset, goals, feedback, pin or archive state requires its current writer.
+Web administrators cannot manage deployment accounts, devices, connectors, imports, schedules, MCP servers or dynamic code. Unbound child and job controls, document conversion and bulk archive are blocked. Users can read limited preset, permission and provider catalogs. Changing a session's preset, goals, pin or archive state requires its current writer.
 
-Run `bash acceptance/rc1-release.sh` in a terminal and inspect all seven images. The scope is one trust domain, loopback, root-mounted `/` on `0.3.0-rc.1`. Exit 0 means local acceptance, 2 means regression passed with decisions open, and 1 means failure or incomplete evidence. Active account and MCP OAuth callbacks remain unverified and block release.
+**Unavailable in this profile:** account and MCP OAuth, feedback, session-log and plugin-inventory contributions to model requests, and telemetry. Web content search is disabled because the native service limits matches before access filtering. Use title matching on already loaded sessions. Ordinary model requests still send the selected context to the configured provider.
 
-The commands above install the local package into the `web` profile. Harness supplies `@deepseek-ai/*` peers; `ws` and `zod` are direct dependencies. Set `DSH_BOOTSTRAP_ADMIN_PASSWORD` before first boot, then sign in as `admin` at the printed `/login` URL. Anonymous requests to `/` return 401. For a disposable profile, see [Reproduce acceptance](docs/migration-dsh-0.3.0-rc.1.md#reproduce-acceptance).
+Run `bash acceptance/rc1-release.sh` in a terminal and inspect all seven images. The scope is one trust domain, loopback, root-mounted `/` on `0.3.0-rc.1`. Exit 0 means local acceptance, 2 means regression passed with decisions open, and 1 means failure or incomplete evidence. No exit code authorizes deployment.
+
+The commands above install the local package into the `web` profile. Harness supplies `@deepseek-ai/*` peers; `ws` and `zod` are direct dependencies. Supply `DSH_BOOTSTRAP_ADMIN_PASSWORD` securely before first boot (at least eight characters after trimming), then sign in as `admin` at the printed `/login` URL. A fresh domain without a valid secret refuses login; no password is generated or printed. Changing this variable does not reset existing accounts. Plain HTTP is for loopback development only; reverse proxies are unsupported. Anonymous requests to `/` return 401. For a disposable profile, see [Reproduce acceptance](docs/migration-dsh-0.3.0-rc.1.md#reproduce-acceptance).

@@ -80,7 +80,7 @@ function install(diag) {
 	return installed;
 }
 
-async function boot(diag, exercise, patch, { waitForImages = false, settings, unary = false, direct = false, trustedHost } = {}) {
+async function boot(diag, exercise, patch, { waitForImages = false, settings, unary = false, direct = false, trustedHost, markers = [] } = {}) {
 	const args = [cli, '--profile', 'web'];
 	if (patch) {
 		const path = join(cwd, 'overlay.json');
@@ -107,9 +107,12 @@ async function boot(diag, exercise, patch, { waitForImages = false, settings, un
 		failure ??= new Error(message);
 		ready.reject(failure);
 	};
+	const sensitive = [...Object.values(accounts).map(account => account.password), ...markers];
+	if (settings) sensitive.push(settings.token, settings.marker);
 	for (const input of [child.stdout, child.stderr]) {
 		createInterface({ input }).on('line', raw => {
 			const line = stripVTControlCharacters(raw);
+			if (sensitive.some(marker => line.includes(marker))) return fail('synthetic private marker in Host output');
 			if (/(enterprise|auth-local|session-access).*(failed|pending|inactive|did not activate)/i.test(line)) fail('enterprise activation failed');
 			if (line === 'rc1: image seeds failed') return fail('image fixture setup failed');
 			if (line === 'rc1: settings fixture failed') return fail('settings fixture setup failed');
@@ -236,15 +239,31 @@ async function rejectAtAdmission(api, user, admission) {
 	await rejectReferenceAccess(api, user, sessionId, '', admission);
 }
 
+async function checkRetiredCallbacks(api, user) {
+	const marker = randomUUID();
+	for (const path of ['/oauth/callback', '/mcp/oauth/callback', '/mcp/oauth/callback/', `/mcp/oauth/callback/${randomBytes(32).toString('hex')}`]) {
+		for (const method of ['GET', 'HEAD', 'POST']) {
+			const headers = method === 'GET' ? { origin: 'https://untrusted.invalid', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' } : {};
+			const response = await api.request(`${path}?state=${marker}&code=${marker}`, user, undefined, headers, method);
+			assert.equal(response.status, 403, 'retired callback reached a handler');
+			assert.equal(response.headers.get('cache-control'), 'private, no-store');
+			assert.ok(!response.headers.has('location') && !response.headers.has('set-cookie'));
+			assert.equal((await response.bytes()).length, 0);
+		}
+	}
+}
+
 async function admission(api, evidence) {
 	const { login, rpc, call, socket, stream } = api;
 	const revoked = user => rejectAtAdmission(api, user, { status: 401 });
 	await checkGuest(api, password());
+	await checkRetiredCallbacks(api);
 	await revoked();
 	const foreign = 'https://untrusted.invalid';
 	const admin = await login(accounts.admin);
 	await rejectAtAdmission(api, admin, { status: 403, origin: foreign });
 	const scripts = await checkSignedIn(api, admin);
+	await checkRetiredCallbacks(api, admin);
 	for (const account of [accounts.owner, accounts.reader]) {
 		await rpc(admin, 'authAdmin/createUser', { ...account, roles: ['member'] });
 	}
@@ -275,6 +294,7 @@ async function admission(api, evidence) {
 	});
 	await checkLogout(api, undefined);
 	await checkInvalidated(api, admin, scripts);
+	await checkRetiredCallbacks(api, admin);
 	await deniedSocket(socket(admin), 401);
 	await revoked(admin);
 	const fresh = await login(accounts.admin);
@@ -293,6 +313,18 @@ async function admission(api, evidence) {
 	await update(false);
 	await checkInvalidated(api, member, scripts);
 	await revoked(member);
+	const restored = await login(accounts.reader);
+	await checkSession(api, restored, true);
+	const otherTab = await login(accounts.reader);
+	const next = password();
+	const badChange = await call(restored, 'authAdmin/changeOwnPassword', { current: password(), next });
+	assert.ok(badChange.status === 200 && badChange.body.result.ok === false);
+	await checkSession(api, otherTab, true);
+	await rpc(restored, 'authAdmin/changeOwnPassword', { current: accounts.reader.password, next });
+	await checkSession(api, restored, false);
+	await checkSession(api, otherTab, false);
+	await authError(api.request('/api/auth/login', null, accounts.reader), 401, 'invalid-credentials');
+	accounts.reader.password = next;
 	await checkSession(api, await login(accounts.reader), true);
 }
 
@@ -329,18 +361,22 @@ test('packed rc.1 web profile', async t => {
 	};
 	const referenceFixture = mode => ({
 		id: 'm11-reference', name: new URL('./rc1-reference-fixture.mjs', import.meta.url).href,
-		config: { mode, personal: markers.personal, groupId: markers.group.id },
+		config: { mode, personal: markers.personal, group: markers.group },
 	});
 	const hex = () => randomBytes(16).toString('hex');
 	const settings = {
 		label: hex(), token: hex(), marker: hex(), present: `M9_PRESENT_${hex()}`, absent: `M9_ABSENT_${hex()}`,
 	};
+	const privateText = [markers.personal.text, markers.group.text];
 	let state;
 	await runBoot('seeded', async api => {
 		await checkTrustedHost(api);
 		state = await sessions(api, markers, settings, evidence);
 	}, [
 		{ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
+		// An isolated negative control: even with the native manager present,
+		// web requests may not reach it. Default boots check tool restrictions.
+		{ id: 'plugin-recommendations', disabled: false },
 		{ id: 'ui-plugin-manager', disabled: false, config: { registryProbeEnabled: false } },
 		{ id: 'session-reference', disabled: false, config: { maxReferenceBytes: 65536 } },
 		{ insert: [
@@ -349,21 +385,23 @@ test('packed rc.1 web profile', async t => {
 				config: { label: settings.label, token: settings.token } },
 			referenceFixture('enabled'),
 		] },
-	], { waitForImages: true, settings, trustedHost: 'm13.invalid' });
+	], { waitForImages: true, settings, trustedHost: 'm13.invalid', markers: privateText });
 	await runBoot('registrations', api => defaultReferences(api, state), [{ insert: [
 		referenceFixture('default'),
 		{ id: 'm12-unary', name: new URL('./rc1-unary-fixture.mjs', import.meta.url).href },
 		{ id: 'm13-direct', name: new URL('./rc1-direct-fixture.mjs', import.meta.url).href },
-	] }], { unary: true, direct: true });
+	] }], { unary: true, direct: true, markers: privateText });
 	diag('Direct WebServer registrations and idle listener counts matched');
 	diag('Observed default web configuration: unary registrations match the reviewed bindings');
 	diag('Reference discovery refused; private seed expanded only with the resolver re-enabled');
 	let browserEvidence;
 	await runBoot('restart', async api => {
 		await persisted(api, state, settings.present, evidence);
+		await checkRetiredCallbacks(api);
+		await rejectDeployment(api, await api.login(accounts.admin));
 		diag('Restart without fixtures: persisted projections, mixed library and clean settings passed');
 		browserEvidence = await browser(api, state);
-	});
+	}, undefined, { markers: privateText });
 	evidence.finish();
 	diag('Unary role decisions passed, including removal, restoration and restart');
 	const { contexts, captures } = browserEvidence;

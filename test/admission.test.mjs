@@ -26,7 +26,7 @@ function contextWith(provided) {
 }
 
 function requestOf(headers, pathname = "/api/session/list") {
-	return { headers, url: new URL(`http://127.0.0.1:3080${pathname}`), transport: "http" };
+	return { headers, url: new URL(`http://127.0.0.1:3080${pathname}`), transport: "http", socket: { remoteAddress: "127.0.0.1" } };
 }
 
 const LOOPBACK = { host: "127.0.0.1:3080" };
@@ -89,7 +89,7 @@ test("auth service failures are private and cannot clear a cookie or detach a fa
 	let lookups = 0;
 	auth.resolveToken = async () => { lookups++; throw new Error("private-sentinel"); };
 	async function run(url, method, headersSent = false) {
-		const req = { method, url, headers: { ...LOOPBACK, cookie: "dsh_session=probe" } };
+		const req = { method, url, socket: { remoteAddress: "127.0.0.1" }, headers: { ...LOOPBACK, cookie: "dsh_session=probe" } };
 		const headers = new Headers();
 		const res = {
 			headersSent, headers,
@@ -330,7 +330,10 @@ test("admission: configured trustedHosts extend the fence beyond loopback", asyn
 		])),
 		["app.internal:3080"],
 	);
-	const decision = authorize(requestOf({ host: "app.internal:3080", cookie: "dsh_session=tok" }), "required");
+	const request = requestOf({ host: "app.internal:3080", cookie: "dsh_session=tok" });
+	assert.deepEqual(authorize(request, "required"), { kind: "deny", status: 403 });
+	request.socket = { encrypted: true, remoteAddress: "192.0.2.1" };
+	const decision = authorize(request, "required");
 	assert.strictEqual(decision.kind, "allow", "trusted host with valid session must be admitted");
 });
 
@@ -400,7 +403,14 @@ test("resource seats withdraw with connection; request middleware delegates once
 			}
 		}
 		assert.deepEqual(await exchange("/", "GET", 200, ["Cache-Control", "public", "etag", "v"]), ["etag", "v", "Cache-Control", "private, no-store"]);
-		for (const path of ["/api", "/api/test", "/login", "/favicon.svg", "/open-in-app/open", "/oauth/callback", "/mcp/oauth/callback/x"]) {
+		for (const url of ["/oauth/callback?code=private", "/mcp/oauth/callback/x?state=private"]) {
+			const res = { writeHead(code, headers) { this.code = code; this.headers = headers; }, end(body) { this.body = body; } };
+			await ctx.waterfall("webserver/request", { url, method: "GET" }, res, () => assert.fail("callback fell through"));
+			assert.equal(res.code, 403);
+			assert.deepEqual(res.headers, { "Cache-Control": "private, no-store" });
+			assert.equal(res.body, undefined);
+		}
+		for (const path of ["/api", "/api/test", "/login", "/favicon.svg", "/open-in-app/open"]) {
 			assert.equal(await exchange(path, "GET", 200, fields), fields);
 		}
 		assert.equal(await exchange("/", "POST", 405, fields), fields);
@@ -534,14 +544,17 @@ async function accessFixture() {
 	const { Context } = await import("@deepseek-ai/cordis");
 	const mod = await import("../lib/host/session-access.js");
 	const ctx = new Context();
-	const captured = [];
+	const { AuthService } = await import("../lib/core/auth.js");
+	const auth = new AuthService(new Context());
 	ctx.provide("auth", {
-		registerPolicy(policy) { captured.push(policy); return () => {}; },
+		registerPolicy: policy => auth.registerPolicy(policy),
 		currentPrincipal: () => ({ userId: "reader", roles: ["member"] }),
 		registerEventAnswerPolicy() { return () => {}; },
 		onSessionsRevoked() { return () => {}; },
 	});
 	ctx.provide("storageDomain", { open: async () => ({ table: () => new Map(), close: () => {} }) });
+	ctx.provide("agents", { list: () => [] });
+	ctx.provide("tools", { guard(fn) { this.checkGuards = fn; } });
 	ctx.provide("workspaceRegistry", { get: () => void 0, archivedSessionIds: [], resolveByPath: async () => void 0, create: async () => ({ id: "ws1" }) });
 	ctx.provide("authDirectory", {
 		listGroupsOf: id => id === "reader" || id === "owner" ? [{ groupId: "group" }] : [],
@@ -552,9 +565,35 @@ async function accessFixture() {
 	// ctx.plugin returns a thenable fiber; await it so the init effects run.
 	await ctx.plugin(mod.default, { personalWorkspaceRoot: "/tmp/dsh-rc1-probe/personal" });
 	await new Promise((resolve) => setTimeout(resolve, 0));
-	assert.ok(captured.length > 0, "session-access must register its RPC policy");
-	return { ctx, policy: captured.at(-1), access: ctx.get("sessionAccess"), mod };
+	const policy = (endpoint, args, principal) => auth.withPrincipal(principal, () => auth.authorizeRpc(endpoint, args));
+	return { ctx, policy, access: ctx.get("sessionAccess"), mod };
 }
+
+test("RPC authorization requires an explicit grant, a live policy set and no veto", async t => {
+	if (!await runtimeAvailable(t)) return;
+	const { Context } = await import("@deepseek-ai/cordis");
+	const { AuthService } = await import("../lib/core/auth.js");
+	const auth = new AuthService(new Context());
+	const decide = () => auth.withPrincipal({ userId: "owner" }, () => auth.authorizeRpc("session/list", {}));
+	assert.equal((await decide()).code, "forbidden");
+	auth.registerPolicy(() => undefined);
+	assert.equal((await decide()).code, "forbidden");
+	const remove = auth.registerPolicy(() => true);
+	assert.equal(await decide(), undefined);
+	assert.equal((await auth.authorizeRpc("session/list", {})).code, "forbidden");
+	const veto = auth.registerPolicy(() => ({ code: "restricted", message: "Restricted." }));
+	assert.equal((await decide()).code, "restricted");
+	veto();
+	auth.registerPolicy(async () => {
+		remove();
+		auth.registerPolicy(() => true);
+	});
+	assert.equal((await decide()).code, "session-unavailable");
+	const { policy } = await accessFixture();
+	for (const name of ["session/search", "session/obsolete", "authAdmin/obsolete", "settings/write", "newHost/read"]) {
+		assert.equal((await policy(name, {}, { userId: "admin", roles: ["admin"] })).code, "forbidden");
+	}
+});
 
 const mutationEndpoints = [
 	"session/rename", "session/fork", "session/selectModel",
@@ -652,7 +691,7 @@ test("workspace policy checks both management anchors and exact creation scope",
 	}
 });
 
-test("command, skill and message feedback directories follow current session read access", async t => {
+test("command and skill directories follow current session read access", async t => {
 	if (!await runtimeAvailable(t)) return;
 	const { policy, owner, members } = await mutationFixture();
 	const reader = { userId: "reader", roles: ["member"] };
@@ -663,7 +702,6 @@ test("command, skill and message feedback directories follow current session rea
 		for (const [endpoint, payload] of [
 			["commands/list", { agentId: sessionId }],
 			["skills/list", args],
-			["messageFeedback/list", args],
 		]) {
 			const decision = await policy(endpoint, payload, principal);
 			assert.ok(readable ? decision === undefined : decision?.code === "session-not-readable", endpoint);
@@ -1226,7 +1264,7 @@ test("workspace dispatch failure releases only the admitted request", async t =>
 	await ctx.plugin(apply, { trustedHosts: [] });
 	async function create() {
 		const req = Object.assign(Readable.from([Buffer.from("{}")]), {
-			method: "POST", url: "/api/workspace/create", headers: { ...LOOPBACK, cookie: "dsh_session=test" },
+			method: "POST", url: "/api/workspace/create", socket: { remoteAddress: "127.0.0.1" }, headers: { ...LOOPBACK, cookie: "dsh_session=test" },
 		});
 		let status;
 		await route.handler(req, { on() {}, writeHead(code) { status = code; }, write() { return true; }, end() {} });
@@ -1271,7 +1309,7 @@ test("named create guard spans ledger commit and releases on gateway failure", a
 	async function create() {
 		const args = { request: { sessionId: "shared-id", workspaceId: "w" } };
 		const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ payload: { args } }))]), {
-			method: "POST", url: "/api/session/create", headers: { ...LOOPBACK, cookie: "dsh_session=test" },
+			method: "POST", url: "/api/session/create", socket: { remoteAddress: "127.0.0.1" }, headers: { ...LOOPBACK, cookie: "dsh_session=test" },
 		});
 		let status, body = "";
 		await route.handler(req, { on() {}, writeHead(code) { status = code; },

@@ -8,7 +8,8 @@ and automatic session snapshots. M12 and M13 check unary and direct web
 access. M14 combines regression checks, visual review and both recorded
 policy decisions. M15–M20 extend that gate to login recovery, ownership,
 offline changes, scoped operations, private assets and response-backed
-browser evidence. Active OAuth callback scope still blocks release.
+browser evidence. M22 withdraws both OAuth providers, feedback and web
+content search, hardens local login and requires explicit RPC grants.
 These checks do not establish tenant isolation.
 Use separate instances, storage and OS permissions
 across trust domains. Source citations refer to the pinned Harness tree;
@@ -388,7 +389,7 @@ Neither an administrative role nor ownership of the target session permits
 terminal access, workspace file browsing or opening files, folders and
 settings documents in desktop applications. Web users may still see controls
 for unavailable actions. The group workspace picker requires a loopback
-`Host` header, not a particular client network address. It can list and
+`Host` header and a loopback socket peer. It can list and
 create directories or use a native folder chooser.
 
 The packed checks distinguish WebServer's plain-text denial of the
@@ -460,9 +461,8 @@ The Plugins panel, its connector configuration sections, plugin `@`
 references, recommendation cards and their General switch are absent.
 **More tools → Create your plugin** remains a right-sidebar draft action.
 The left global panel list disappears with Schedule and Plugins. Chat hides historical
-card markup without removing it from the session. The `plugin_manager`
-agent tool is separate: full access or a writer's approval can still allow
-profile-wide changes.
+card markup without removing it from the session. M22 masks `plugin_manager`
+for agents and denies its execution even after a writer's approval.
 
 ## M11 reference contract
 
@@ -488,14 +488,11 @@ prompt. A final restart without overlays checks the browser, including
 
 ## Remaining policy and coverage limits
 
-The two active callback decisions remain on HOLD: `/oauth/callback` and
-`/mcp/oauth/callback/<id>` can use temporary middleware before WebServer
-admission. Idle registration counts, a static 401 or refused web initiation
-cannot prove their scope. Clearance requires a separately authorized active
-exercise or a proven upstream restriction. Passing regression alone does
-not clear a policy. The same applies to new or changed registrations.
+M21 recorded two holds. M22 removes the owners of `/oauth/callback` and
+`/mcp/oauth/callback/<id>` from the pinned profile. Receipt checks cover
+provider absence, refused initiation, callback responses and restarts, not
+working OAuth. Review any profile change before accepting new callbacks.
 
 Acceptance covers one trust domain only. It does not exercise active OAuth
 callbacks, establish host filesystem permissions, test non-root deployments
-or cover a broader client transport migration. The original `.agents/`
-specifications remain unavailable.
+or cover a broader client transport migration.

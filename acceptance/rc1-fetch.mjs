@@ -237,6 +237,8 @@ const deploymentProbes = [
   ...['getState', 'getProfile', 'getBalance', 'hasRunningAccountTasks', 'startSignIn', 'cancelSignIn', 'signOut',
     'getNotifications', 'getNotificationContent', 'reportNotificationEvent'].map(name => `account/${name}`),
   'connectorAccounts/start', 'connectorAccounts/cancel', 'mcpManager/probe', 'mcpManager/restart',
+  'deviceHub/reportBrowserDetails', 'deviceHub/reportRecognition', 'authAdmin/unknown', 'future/newMethod', 'session/search',
+  'messageFeedback/list', 'messageFeedback/put', 'messageFeedback/delete', 'sessionFeedback/record',
 ];
 
 export async function rejectDeployment(api, user, admission) {
@@ -396,12 +398,18 @@ async function checkWebCatalogs(api, user) {
     only(row, ['id', 'name', 'order', 'isDefault', 'broken']) && text(row.id) && typeof row.isDefault === 'boolean'
     && (row.name === undefined || typeof row.name === 'string') && (row.order === undefined || Number.isFinite(row.order))
     && (row.broken === undefined || row.broken === 'Preset unavailable.')), 'preset display fields');
+  for (const id of ['standard', 'cordis', 'ptc']) {
+    assert.ok(presets.presets.some(row => row.id === id && !row.broken), `missing or broken preset: ${id}`);
+  }
   const permissions = await read('permissionPresets/catalog');
   const option = row => only(row, ['name', 'value']) && text(row.value) && typeof row.name === 'string';
   assert.ok(only(permissions, ['options', 'defaultOptions', 'defaultPreset']) && text(permissions.defaultPreset)
     && rows(permissions.options, option) && rows(permissions.defaultOptions, option), 'permission display fields');
-  assert.ok(rows(await read('llm/listProviders'), row => only(row, ['id', 'name']) && text(row.id)
+  const providers = await read('llm/listProviders');
+  assert.ok(rows(providers, row => only(row, ['id', 'name']) && text(row.id)
     && typeof row.name === 'string'), 'provider display fields');
+  assert.ok(providers.some(row => row.id === 'deepseek-official') && !providers.some(row => row.id === 'deepseek-account'),
+    'API-key provider retained; account provider withdrawn');
   assert.ok(rows(await read('llm/listConfigurableProviders'), row =>
     only(row, ['provider', 'displayName', 'settingsNs', 'settingsPath', 'declared']) && text(row.provider)
     && text(row.displayName) && text(row.settingsNs) && rows(row.settingsPath, text)

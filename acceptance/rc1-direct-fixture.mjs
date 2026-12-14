@@ -6,6 +6,13 @@ export const inject = ['webServer', 'appReady'];
 
 function snapshot(ctx) {
   const expected = validateDirectCases(directCases);
+  // Check providers at settled readiness, not only an idle listener count.
+  // A newly mounted manager can create temporary listeners after startup.
+  for (const service of ['deepseekAccount', 'mcpManager', 'mcpAccounts', 'connectorAccounts',
+    'sessionLogDeepSeek', 'sessionTelemetry', 'messageFeedback', 'sessionFeedback', 'pluginRecommendations']) {
+    if (ctx.get(service) !== undefined) return 'provider-drift';
+  }
+  if (!ctx.get('deepseekAuth') || !ctx.get('llm') || !ctx.get('auth') || !ctx.get('sessionAccess')) return 'provider-drift';
   const receiver = ctx.get('webServer');
   const server = receiver[symbols.original] ?? receiver;
   const label = server.ctx[symbols.isolate].webServer;

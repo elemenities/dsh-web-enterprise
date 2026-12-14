@@ -316,8 +316,9 @@ export async function checkUnavailable(api, user) {
 
 export async function checkTrustedHost(api) {
   const headers = { host: 'm13.invalid', origin: 'http://m13.invalid' };
-  await loginForm(authorityGet(api, '/login', headers));
-  await authError(authorityGet(api, sessionPath, headers), 403, 'forbidden');
+  await denied(authorityGet(api, '/login', headers), 403);
+  await denied(authorityGet(api, sessionPath, headers), 403);
+  await denied(authorityGet(api, sessionPath, { 'x-forwarded-proto': 'https' }), 403);
   await checkSession(api, undefined, false);
   await denied(authorityGet(api, sessionPath, { host: 'untrusted.invalid' }), 403);
 }

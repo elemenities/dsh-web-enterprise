@@ -292,16 +292,7 @@ async function checkVisibility(api, user, role, state, phase) {
     if (!session.text) continue;
     const readable = visible(session);
     await checkReads(api, user, role, session, readable);
-    if (!cold) {
-      const search = await api.rpc(user, 'session/search', { request: { query: session.text } });
-      assert.equal(search.hasMore, false);
-      const hits = exactRows(search.items, readable ? [session] : [], `${role}: content search`);
-      if (readable) {
-        const hit = hits.get(session.id);
-        assertFields(hit, session, role);
-        assert.ok(hit.snippet.includes(session.text), `${role}: missing search snippet`);
-      } else assert.ok(!JSON.stringify(search).includes(session.text), `${role}: hidden snippet`);
-    }
+    await denied(api, user, 'session/search', { request: { query: session.text } }, 'forbidden');
   }
 }
 
@@ -601,7 +592,7 @@ async function checkBoundOperations(api, users, personal, group) {
   for (const session of [personal, group]) {
     const sessionId = session.id;
     for (const [method, args] of [
-      ['skills/list', { request: { sessionId } }], ['messageFeedback/list', { request: { sessionId } }],
+      ['skills/list', { request: { sessionId } }],
       ['goals/get', { agentId: sessionId }], ['agentPresets/composed', { agentId: sessionId }],
     ]) {
       for (const role of roles) {
@@ -749,9 +740,8 @@ export async function sessions(api, markers, settings, evidence) {
   });
   await denied(api, reader, 'session/events', { request: childRequest(personal.id) }, 'session-not-readable');
   await gatewayError(api, reader, 'session/events', childRequest(other.id), 'subagent/unauthorized');
-  const noTitle = await api.rpc(owner, 'session/search', { request: { query: group.title } });
-  assert.equal(noTitle.items.length, 0, 'native search matched title-only content');
-  api.diag('Native search: bounded below 20 results; hasMore precedes enterprise row filtering.');
+  await denied(api, owner, 'session/search', { request: { query: group.title } }, 'forbidden');
+  api.diag('Native bounded content search is disabled for all web roles.');
   for (const role of roles) await checkVisibility(api, users[role], role, state, 'live');
   await rejectImageSubstitutions(api, users, state);
   await watching(api, users, state, 'live', async views => {

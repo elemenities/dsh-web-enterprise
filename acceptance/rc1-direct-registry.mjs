@@ -111,7 +111,7 @@ export function directSignal(line, stdout, waiting) {
   if (!/rc1:\s*direct/iu.test(line)) return;
   if (stdout && waiting) {
     if (line === 'rc1: direct fixture ready') return true;
-    const failure = /^rc1: direct fixture failed (registry-shape|extra-route|route-drift|missing-route|listener-drift|observer)$/u.exec(line);
+    const failure = /^rc1: direct fixture failed (registry-shape|extra-route|route-drift|missing-route|listener-drift|provider-drift|observer)$/u.exec(line);
     if (failure) throw new Error(`direct fixture failed ${failure[1]}`);
   }
   throw new Error('unexpected direct fixture signal');

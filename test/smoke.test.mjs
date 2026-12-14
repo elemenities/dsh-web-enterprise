@@ -111,6 +111,14 @@ async function connectionHandle() {
 	return ctx.get("connection");
 }
 
+test("disabled content search keeps the query in the browser", async t => {
+	const handle = await connectionHandle();
+	const network = t.mock.method(globalThis, "fetch", () => assert.fail("search reached the network"));
+	await assert.rejects(handle.rpc.call("/api", "session/search", { args: { request: { query: "private" } } }),
+		/content search is disabled/);
+	assert.equal(network.mock.callCount(), 0);
+});
+
 test("connection handle satisfies the runtime contract", async () => {
 	const handle = await connectionHandle();
 	assert.strictEqual(handle.interactions, "none", "no location → interactions none (test env has no location)");

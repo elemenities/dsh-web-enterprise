@@ -6,7 +6,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { scopeTarget } from '@deepseek-ai/dsh-scope';
 import { encodeSessionReferenceUri, formatSessionReferenceMention } from '@deepseek-ai/dsh-session-reference/grammar';
 
-export const inject = ['auth', 'agents', 'sessionQuery', 'sessionAccess'];
+export const inject = ['auth', 'agents', 'sessionQuery', 'sessionAccess', 'deepseekLlmApiExtensions'];
 
 function requireIdle(agent) {
   // A prior request header could trigger model-switch or pressure compaction.
@@ -14,11 +14,31 @@ function requireIdle(agent) {
     && agent.session.requestHeader() === undefined, 'Expected an idle destination without a request header.');
 }
 
-async function prepare(ctx, agent, personal, enabled) {
+async function prepare(ctx, agent, personal, group, enabled) {
   const containsSeed = message => message.content.some(part => part.type === 'text' && part.text.includes(personal.text));
   const surface = await ctx.sessionQuery.readSurface(personal.id);
   assert.ok(surface.events.some(event => event.type === 'user/message' && event.data.source.kind === 'user'
     && containsSeed(event.data)), 'Missing private seed.');
+  // Exercise the real request-extension registry on an eligible synthetic
+  // session, without a provider transport, key or external request.
+  const registry = ctx.deepseekLlmApiExtensions;
+  const { fields } = await registry.prepare({
+    body: { messages: [] }, hostname: 'api.deepseek.com', sessionId: agent.id, signal: AbortSignal.timeout(5000),
+  });
+  const headers = registry.headers({ sessionId: agent.id });
+  assert.ok(!Object.hasOwn(fields, 'dsh_session_log') && !Object.hasOwn(fields, 'dsh_plugin_packages'));
+  const journal = await ctx.sessionQuery.readSurface(agent.id);
+  assert.ok(journal.events.some(event => event.type === 'user/message'
+    && event.data.content.some(part => part.type === 'text' && part.text.includes(group.text))));
+  const capture = JSON.stringify({ fields, headers });
+  assert.ok(!capture.includes(group.text) && !capture.includes(personal.text));
+  assert.equal(ctx.get('sessionTelemetry'), undefined);
+  assert.equal(ctx.get('sessionLogDeepSeek'), undefined);
+  const tools = agent.ctx.tools;
+  assert.ok(tools.get('read', agent));
+  assert.equal(tools.get('plugin_manager', agent), undefined);
+  assert.equal(tools.checkGuards({ agent, name: 'plugin_manager' })?.info.code, 'PROFILE_CHANGE_DENIED');
+  assert.equal(tools.checkGuards({ agent, name: 'read' }), undefined);
   const plain = 'M11 plain text';
   const literals = [plain, formatSessionReferenceMention({ sessionId: personal.id, label: 'Private seed' }),
     encodeSessionReferenceUri(personal.id)];
@@ -54,7 +74,8 @@ async function prepare(ctx, agent, personal, enabled) {
   }
 }
 
-export function apply(ctx, { mode, personal, groupId }) {
+export function apply(ctx, { mode, personal, group }) {
+  const groupId = group.id;
   let started = false;
   ctx.effect(() => ctx.auth.registerPolicy(async (endpoint, args, principal) => {
     if (started || endpoint !== 'session/state' || principal?.username !== 'owner' || args?.request?.sessionId !== groupId) return;
@@ -67,7 +88,7 @@ export function apply(ctx, { mode, personal, groupId }) {
       assert.ok(enabled ? !!resolver : mode === 'default' && resolver === undefined, 'Unexpected resolver registration.');
       const agent = ctx.agents.get(groupId);
       assert.ok(agent?.id === groupId, 'Missing live destination.');
-      await prepare(ctx, agent, personal, enabled);
+      await prepare(ctx, agent, personal, group, enabled);
       writeFileSync(join(process.env.ROOT, `m11-step-${mode}`), '', { mode: 0o600, flag: 'wx' });
     } catch {
       return { code: 'fixture-refused', message: 'Reference preparation check failed.' };

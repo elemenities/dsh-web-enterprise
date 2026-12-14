@@ -172,7 +172,7 @@ async function checkBootModules(page) {
   }
   assert.ok(!modules.includes('@deepseek-ai/dsh-cordis-client-runner'))
   for (const name of ['open-in-app', 'plugin-manager', 'action-cards', 'creation-recommendations', 'plugin-recommendations',
-    'reference', 'schedule', 'account-notifications', 'cordis']) {
+    'reference', 'schedule', 'account-notifications', 'settings-account', 'connector-account', 'message-feedback', 'cordis']) {
     assert.ok(!modules.includes(`@deepseek-ai/dsh-client-ui-${name}`), `unexpected ${name}`)
   }
   return { dist, plugin }

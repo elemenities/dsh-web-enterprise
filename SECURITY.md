@@ -15,7 +15,8 @@ The enterprise plugin uses cookie-based session authentication:
 - **Password hashing**: scrypt (N=16384, r=8, p=1, keylen=64) with random 16-byte salt per password.
 - **Timing-safe comparison**: `crypto.timingSafeEqual` for password verification.
 - **Session cookie**: `dsh_session`, `HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age = min(sessionIdleSeconds, sessionAbsoluteSeconds)` = 604800s (7d) under defaults. Server-side session validity is idle-sliding 7d via `lastSeenAt` with a 30d absolute cap via `expiresAt` (config defaults: idle 604800, absolute 2592000; `cordis.patch.yml` sets the same values).
-- **Bootstrap admin**: seeded from `DSH_BOOTSTRAP_ADMIN_PASSWORD` environment variable on first boot.
+- **Bootstrap admin**: supply `DSH_BOOTSTRAP_ADMIN_PASSWORD` privately on first boot (at least eight characters after trimming). An absent or weak secret on a fresh domain, a missing seeded account table or a seeding failure leaves authentication unavailable. Existing users and hashes are not replaced. Remove the bootstrap secret after seeding.
+- **Transport**: issue and clear cookies with `Secure` on direct TLS. The sole plaintext exception requires a loopback socket peer and loopback `Host` without forwarding headers. Only this development configuration has been exercised end to end; no proxy deployment is supported.
 - **Lockout**: ten failures per login bucket trigger a 15-minute lockout.
 - **Account creation**: the single-open provider reserves an exact username across hashing and storage. Existing duplicates are not merged.
 - **Recovery**: the login form posts without URL credentials even when scripts are disabled. Only the JSON API accepts credentials. An unavailable check is not logout; retry checks the live cookie. A same-origin tab notification carries only `changed` and never grants access.
@@ -27,9 +28,9 @@ The enterprise plugin uses cookie-based session authentication:
 All unary RPC calls through `POST /api/<namespace>/<method>` are gated by the
 enterprise carrier (`lib/host/connection-enterprise.js`):
 
-1. **Trust fence**: `isTrustedApiRequest` checks the `Host` header against
-   loopback addresses and configured `trustedHosts`. Cross-site requests are
-   rejected. Origin matching is enforced when an `Origin` header is present.
+1. **Trust fence**: `isSessionTransport` requires the socket and serving
+   authority described below. Cross-site requests are rejected. An `Origin`
+   must match the actual transport scheme and authority when present.
    On dsh 0.3.0 the same fence runs at webserver admission
    (`webserver/authorize`) before the request reaches any route.
 
@@ -38,9 +39,12 @@ enterprise carrier (`lib/host/connection-enterprise.js`):
    (admission listener; fails closed before seeding settles). Unauthenticated
    requests receive 401.
 
-3. **RPC authorization**: the carrier refuses blocked host operations before
-   dispatch. For ordinary RPCs, `auth.authorizeRpc(method, payload)` consults
-   registered access policies. Rejections return 403 with the policy's error code.
+3. **RPC authorization**: the carrier rejects unknown operations before
+   dispatch. `auth.authorizeRpc` requires a principal and an explicit grant;
+   a veto, all abstentions or a changed policy set cannot grant access.
+   Generic calls recheck the login, Peer, providers and applicable resource
+   before dispatch and through result delivery. Successful self-password
+   rotation returns only an empty acknowledgement after revoking all logins.
    If `sessionAccess` is unavailable, authenticated protected API calls,
    uploads and mux upgrades fail closed with 503. Anonymous login and
    session discovery remain available.
@@ -73,7 +77,7 @@ ledger commit returns 503. The native Host and ownership store do not form
 one transaction: a crash or storage failure can leave an unowned session.
 Investigate storage before retrying; never infer group ownership at startup.
 
-Commands, goals, skills, feedback, team and preset controls use their
+Commands, goals, skills, team and preset controls use their
 declared `agentId`, `sessionId` or `request.sessionId`, not aliases. Reads
 require current visibility. Changes, including archive and pin, require the
 writer. Moving a session requires a writable workspace and a readable anchor
@@ -104,13 +108,13 @@ and delivery controls, import, device enumeration and remote logout, MCP
 management, provider discovery, raw preset declarations, default workspace
 initialization and bulk archive. Document conversion, unbound child and job
 actions, and dynamic code and control are unavailable. Dynamic inventory
-remains filtered by session visibility. Peer-bound device reports and local
-enterprise administration are separate. A visible mixed-provider UI control
+remains filtered by session visibility. Device reports and message/session
+feedback are blocked. A visible mixed-provider UI control
 is not evidence of an allowed Host operation.
 
 The group workspace picker is a deliberate exception. `directoryPicker/pick`,
 `directoryPicker/list` and `directoryPicker/createDirectory` require a loopback
-`Host` authority, even if other hosts are trusted. Depending on the picker,
+socket peer and `Host` authority, even if other hosts are trusted. Depending on the picker,
 users can still browse and create directories or invoke the native folder
 chooser. These checks do not confine filesystem access or restrict trusted
 in-process calls.
@@ -153,9 +157,10 @@ another web request. The mux does not forward plugin management events.
 
 The browser hides historical `action-card` blocks, not their underlying
 data. Users who can read a session can still read the original history.
-This restriction does not cover trusted Host code or the `plugin_manager`
-agent tool. With `danger-full-access` or a writer's per-call approval, that
-tool can make persistent changes affecting every session in the profile.
+The native presets require the Host manager service. The enterprise profile
+masks the inherited `plugin_manager` tool and vetoes dispatch after approval.
+Trusted Host code, arbitrary shell commands and filesystem access are not
+sandboxed by this policy. Never share a Host across trust domains.
 
 ### Session and file references
 
@@ -174,11 +179,11 @@ sandbox tools or redact literal text, existing recalls, spill files or exports.
 
 ### Index-read projection
 
-Responses for `session/list`, `session/search`, and `dynamicCordisRunner/inventory`
-are filtered by `sessionAccess.filterRows` / `sessionAccess.canRead` before being
-returned to the caller. Native search applies its result limit and computes
-`hasMore` before filtering. That flag is not a count of authorized results.
-These checks do not filter live streams.
+`session/list` and `dynamicCordisRunner/inventory` return only visible rows;
+the list omits unscoped metadata. `session/search` is denied to every web
+role, including administrators. The native service computes limits and
+`hasMore` before authorization. Re-enable only after scoping the query
+before pagination. Live streams have separate checks.
 
 `session/state`, `session/wait` and `session/projections` require read access
 to `request.sessionId`. History (`session/page`, `session/events`) requires
@@ -209,8 +214,8 @@ the `/api/auth` prefix register `auth: 'anonymous'` (`mountAuthHttp` in
 `lib/host/auth-local.js`), because rc.1's default `required` policy would
 otherwise 401 the login page and login endpoint before credentials are ever
 checked. The admission listener still applies the trust fence to them
-(untrusted source 403), and `handleAuthApi` keeps its own loopback-only fence
-for the auth endpoints. `logout` and `session` under `/api/auth` are safe
+(untrusted source 403), and `mountAuthHttp` requires a loopback authority
+even for TLS. `logout` and `session` under `/api/auth` are safe
 unauthenticated by design (idempotent logout; session reports unauthenticated).
 
 Only these anonymous HTTP routes and exact `/favicon.svg` bypass login.
@@ -220,10 +225,13 @@ the WebServer itself does not. Login, auth and admitted static GET/HEAD
 responses, including script validators, use `private, no-store`. Purge old
 browser and intermediary caches when upgrading.
 
-Temporary middleware can receive `/oauth/callback` or
-`/mcp/oauth/callback/<id>` **before** admission. Blocking web initiation and
-checking idle hooks proves nothing about active callback scope. Both decisions
-remain open pending separate authorized evidence or an upstream restriction.
+The pinned profile removes the account and MCP OAuth owners. An early
+middleware returns an empty private 403 for `/oauth/callback` and the
+`/mcp/oauth/callback` subtree. Reassess before changing the profile:
+additional middleware can run **before** WebServer admission.
+The profile also withdraws session-log and plugin-inventory request
+contributions, telemetry exporters and feedback collection. This does not
+redact existing records or prevent ordinary model and tool traffic.
 
 Cached-Peer lifecycle: revocation (logout, disable, delete, admin revoke,
 idle- and absolute-expiry sweep) bumps the user's cache generation, disposes
@@ -335,12 +343,13 @@ Fetch allowlist. Neither covers arbitrary WebServer routes or unary methods.
 
 ## Trust model
 
-- **Loopback**: the default trust check accepts `Host` authorities naming
-  `127.0.0.0/8`, `::1` or `localhost`. It does not verify the client's socket
-  address. Restrict network access separately and ensure a reverse proxy
-  does not rewrite an external authority to a trusted loopback one.
-- **trustedHosts**: configured hosts are added to the trust set. Entries must be
-  valid `host:port` authorities.
+- **Loopback**: plaintext requires `Host` naming `127.0.0.0/8`, `::1`
+  or `localhost` and a local peer. Neither `Forwarded` nor `X-Forwarded-*`
+  establishes transport security. Do not put a proxy in front of the
+  development listener: a proxy on the same machine can look local.
+- **trustedHosts**: additional authorities apply only on direct TLS,
+  not to the login routes or the directory picker. Entries must be bare
+  `host[:port]` authorities.
 - **Origin check**: when an `Origin` header is present, it must match the request
   `Host` authority. Cross-site requests (`Sec-Fetch-Site: cross-site`)
   are always rejected.

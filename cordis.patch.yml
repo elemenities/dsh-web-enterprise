@@ -29,7 +29,41 @@
   isolate: { configEditor: true }
 - id: ui-schedule
   disabled: true
+# Withdraw the OAuth callback owners. Keep deepseek-auth for API-key models.
+- id: deepseek-account
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: ui-settings-account
+  disabled: true
 - id: ui-account-notifications
+  disabled: true
+- id: ui-connector-account
+  disabled: true
+- id: mcp-manager
+  disabled: true
+- id: mcp-account
+  disabled: true
+- id: mcp-resources
+  disabled: true
+# Remove canonical log, package inventory and telemetry contributions at source.
+- id: plugin-package-inventory-deepseek
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: otel
+  disabled: true
+- id: session-log-deepseek
+  disabled: true
+- id: product-analytics
+  disabled: true
+- id: desktop-product-telemetry
+  disabled: true
+- id: command-feedback
+  disabled: true
+- id: message-feedback
+  disabled: true
+- id: ui-message-feedback
   disabled: true
 - id: cordis-client-runner
   disabled: true
@@ -40,7 +74,12 @@
   disabled: true
 - id: ui-reference
   disabled: true
-# Leave Host management services in place, but withdraw the web controls.
+# Standard, Cordis and PTC inject pluginManager. Deny plugin_manager at
+# native tool dispatch in session-access instead of breaking those presets.
+- id: creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
 - id: ui-plugin-manager
   disabled: true
 - id: client-ui-action-cards
@@ -61,8 +100,7 @@
         trustedHosts: !!js ctx.webStartup.trustedHosts
 
     # Local accounts: scrypt passwords, cookie sessions, the /login page, and
-    # the self-serve auth routes. `bootstrapAdminPassword` is optional — when
-    # omitted on a fresh domain, a one-time password is generated and logged.
+    # the self-serve auth routes. Fresh domains require protected bootstrap.
     - id: auth-local
       name: '@duiba/dsh-web-enterprise/host/auth-local.js'
       config:
