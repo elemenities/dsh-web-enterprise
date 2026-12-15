@@ -12,6 +12,6 @@ Use the [task graph](TASK-GRAPH.md) to open one checkpoint and the [dispatch pro
 | M26 | 3 | Agent and Projects: independent grants, managed project files, concurrent writers | AGENT/PROJ/ROLE-05 gates | [Private Standard and managed project checkpoint; fenced writers, text-only storage](../verification/M26.md) |
 | M27 | 4 | Temporary Chat: separate retention, sink sweep after TTL/crash | TMP-01–08, ROLE-04, UX-C08 | [Private temporary Chat checkpoint; default off](../verification/M27.md) |
 | M28 | 5 | Enterprise management and UX: scoped admin, audit, quotas, accessibility, bounded benchmarks | UI-03/04/05, ROLE-10/11 | [Private administration checkpoint; no cutover](../verification/M28.md) |
-| M29 | 6 | Release and upgrade rehearsal: immutable artifact, CI, backup/restore + rollback, support matrix | all applicable gates re-run; explicit scoped human approval | proposed |
+| M29 | 6 | Release and upgrade rehearsal: immutable artifact, CI, backup/restore + rollback, support matrix | all applicable gates re-run; explicit scoped human approval | [Private rehearsal; HOLD, no supported upgrade or release](../verification/M29.md) |
 
 **Ordering:** M21 baseline → M22 ∥ M23 (one owner integrates patch/manifest) → M22 before M23 cutover → M24 → M25 → M26 ∥ M27 → M28 → M29. M24's contract study may start early; no migration/cutover/exposure follows from a prototype.

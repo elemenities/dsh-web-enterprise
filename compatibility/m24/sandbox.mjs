@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -29,20 +29,27 @@ const restricted = uid => ['--pull=never', '--network=none', '--read-only', '--c
 
 // Development driver. No daemon access, launch options, mount sources, host
 // paths or native identifiers are accepted from a browser or an RPC payload.
-export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), managed = false, temporary = false } = {}) {
+export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), managed = false, temporary = false, restored } = {}) {
   assert.ok(!temporary || (!sdk && !managed));
   assert.ok([41001, 41002].includes(uid));
   assert.match(session, /^[0-9a-f-]{36}$/);
   const base = mkdtempSync(join(root, 'work/probe-'));
-  const store = randomUUID();
+  const store = restored?.store ?? randomUUID();
   const state = join(base, 'state');
   const code = join(base, 'probe');
-  for (const path of temporary ? [] : [state, join(state, 'work')]) {
-    mkdirSync(path, { mode: 0o700 });
-    execFileSync('setfacl', ['-m', `u:${uid}:rwx`, path]);
-  }
-  const marker = randomUUID();
-  if (!temporary) {
+  let marker;
+  if (restored) {
+    // Only a verified, stopped fixture generation. Never mount the backup.
+    assert.ok(!temporary && !sdk && realpathSync(restored.dir).startsWith(join(root, 'work') + '/'));
+    cpSync(restored.dir, state, { recursive: true, force: false, errorOnExist: true });
+    marker = readFileSync(join(state, 'work/marker'), 'utf8');
+    execFileSync('setfacl', ['-R', '-m', `u:${uid}:rwX`, state]);
+  } else if (!temporary) {
+    for (const path of [state, join(state, 'work')]) {
+      mkdirSync(path, { mode: 0o700 });
+      execFileSync('setfacl', ['-m', `u:${uid}:rwx`, path]);
+    }
+    marker = randomUUID();
     writeFileSync(join(state, 'work/marker'), marker);
     execFileSync('setfacl', ['-m', `u:${uid}:r`, join(state, 'work/marker')]);
   }

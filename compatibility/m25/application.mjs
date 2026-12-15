@@ -101,7 +101,7 @@ export async function apply(ctx, config) {
   const chat = new Chat({ db, path, supervisor, audit, timeoutMs: config.timeoutMs, operations });
   const { projects } = chat;
   const rooms = new Rooms({ policy: config.temporary, identities: supervisor.identities, audit, operations });
-  let origin, identity, streams = 0;
+  let origin, identity, ingress, streams = 0;
   const server = createServer({ ...tls, requestTimeout: 10_000, headersTimeout: 5000, maxHeaderSize: 8192 }, async (req, res) => {
     const requestId = randomUUID();
     let operation = 'unknown', actor, resource;
@@ -340,6 +340,7 @@ export async function apply(ctx, config) {
   server.on('upgrade', (_req, socket) => socket.destroy());
   ctx.effect(() => async () => {
     identity?.close();
+    ingress?.close();
     server.close();
     server.closeAllConnections();
     await rooms.close();
@@ -348,7 +349,9 @@ export async function apply(ctx, config) {
   }, 'private-chat.shutdown');
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  origin = `https://127.0.0.1:${server.address().port}`;
+  const backend = `https://127.0.0.1:${server.address().port}`;
+  ingress = await config.ingress?.(backend);
+  origin = ingress?.origin ?? backend;
   provider.origin = origin;
   const client = oidc({ issuer: provider.issuer, origin, secret });
   identity = new Identity({ db, origin, client, directory, local, now });

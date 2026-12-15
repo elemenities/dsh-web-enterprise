@@ -39,11 +39,7 @@ clean=(
 mkdir "$ROOT/runtime/check"
 cp -R "$CHECKOUT"/{package.json,cordis.patch.yml,README.md,lib,src,test,acceptance} "$ROOT/runtime/check/"
 "${clean[@]}" bash -eu 3>&- >"$ROOT/setup.log" 2>&1 <<'SETUP'
-cd "$ROOT/work"
-npm install --prefix "$ROOT/node" --ignore-scripts --no-audit --no-fund --save-exact node-linux-x64@26.13.1
-export PATH="$ROOT/node/node_modules/node-linux-x64/bin:$PATH"
-npm install --prefix "$ROOT/runtime" --no-audit --no-fund --save-exact \
-  @deepseek-ai/dsh@0.3.0-rc.1 pnpm@11.28.5 ws@8.21.3 playwright@1.56.1
+source "$PLUGIN/acceptance/runtime/prepare.sh"
 curl -fsSL https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1194/chromium-linux.zip -o "$ROOT/tmp/chromium.zip"
 unzip -q "$ROOT/tmp/chromium.zip" -d "$ROOT/chrome"
 SETUP

@@ -14,7 +14,7 @@ export const scratch = () => mkdtempSync(join(process.env.M24_ROOT, 'work/person
 export const grant = { environmentEnabled: true, nativeChat: true, persistent: true,
   grants: ['chat', 'model:local', 'create', 'send', 'read', 'search', 'update', 'delete'] };
 
-export async function laboratory(t, { local, now, employees = [], timeoutMs = 15000, temporary, management } = {}) {
+export async function laboratory(t, { local, now, employees = [], timeoutMs = 15000, temporary, management, ingress } = {}) {
   const path = join(scratch(), 'catalog.sqlite');
   const secret = randomBytes(32).toString('base64url');
   const provider = await startIssuer({ secret, tls, employees: employees.map(item => item.subject),
@@ -30,8 +30,13 @@ export async function laboratory(t, { local, now, employees = [], timeoutMs = 15
   const directory = new Directory(management ? entries.map(entry => ({ nativeStandard: true, managedProjects: true,
     temporary: !!temporary, ...entry })) : entries);
   const supervisor = new Supervisor(t, new Map([['north', 41001], ['south', 41002]]));
-  const lab = { provider, directory, supervisor, path };
   let context;
+  const lab = { provider, directory, supervisor, path, get stopped() { return !context; },
+    // Controller configuration only. TLS material, issuer secrets and browser
+    // sessions are neither serialized nor restored from a fixture.
+    configuration() {
+      return { issuer, temporary, management, directory: directory.configuration(), identities: lab.supervisor.identities };
+    } };
   lab.stop = async () => {
     if (context) await context[Context.root].fiber.dispose();
     context = undefined;
@@ -39,7 +44,8 @@ export async function laboratory(t, { local, now, employees = [], timeoutMs = 15
   lab.restart = async (extended = employees.length > 0) => {
     await lab.stop();
     context = new Context();
-    await context.plugin(apply, { path, provider, secret, tls, local, directory, supervisor, now, extended, timeoutMs, temporary,
+    await context.plugin(apply, { path: lab.path, provider, secret, tls, local, directory, supervisor: lab.supervisor,
+      now, extended, timeoutMs, temporary, ingress,
       management: management && { ...management, issuer }, ready: result => Object.assign(lab, result) });
   };
   t.after(async () => { await lab.stop(); await provider.close(); });

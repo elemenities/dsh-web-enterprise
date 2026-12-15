@@ -12,10 +12,11 @@ import { Projection } from './projection.mjs';
 export class Supervisor {
   #stores = new Map();
   constructor(lifetime, identities) { this.lifetime = lifetime; this.identities = identities; }
-  allocate(principal, native, project = null) {
+  allocate(principal, native, project = null, restored) {
     const uid = this.identities.get(principal.tenant);
     requireThat(uid && this.#stores.size < 64, 429, 'capacity');
-    const box = sandbox(this.lifetime, { session: native, uid, managed: !!project });
+    requireThat(!restored || !this.#stores.has(restored.store), 503, 'store_conflict');
+    const box = sandbox(this.lifetime, { session: native, uid, managed: !!project, restored });
     this.#stores.set(box.store, { box, owner: principal.user, tenant: principal.tenant, project });
     return box;
   }

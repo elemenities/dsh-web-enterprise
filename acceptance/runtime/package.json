@@ -1,0 +1,8 @@
+{
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.1",
+    "playwright": "1.56.1",
+    "pnpm": "11.28.5",
+    "ws": "8.21.3"
+  }
+}

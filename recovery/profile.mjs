@@ -56,6 +56,9 @@ function install(archive) {
     assert.equal(realpathSync(file), file);
     assert.ok(readFileSync(file).equals(readFileSync(join(archive, '..', 'package', path))), path);
   }
+  // Freeze the reviewed installation after the installer has finished. The
+  // running profile must not require package, lock or plugin mutations.
+  execFileSync('chmod', ['-R', 'a-w', installed, join(profile, 'package.json'), join(profile, 'pnpm-lock.yaml')]);
   console.log(`enterprise: ${Object.keys(metadata.peerDependencies).length} peers, installed bytes match ${receipt.integrity}`);
 }
 
@@ -161,6 +164,9 @@ for (const [index, file] of artifacts.entries()) {
       await boot(id, async ({ denied, login }) => denied(id === 'session-access' ? await login(admin) : identity));
       console.log(`${id}: absent at startup, protected request refused`);
     }
+  }
+  for (const { path } of read(join(file, '..', 'pack.json'))[0].files) {
+    assert.ok(readFileSync(join(modules, plugin, path)).equals(readFileSync(join(file, '..', 'package', path))), path);
   }
   const snapshot = join(work, `installed-${index}`);
   renameSync(profile, snapshot);

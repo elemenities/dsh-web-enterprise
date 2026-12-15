@@ -140,6 +140,18 @@
     "verification": "bash compatibility/m25/verify.sh --management",
     "cutover": "BLOCKED"
   },
+  "releaseRehearsal": {
+    "milestone": "M29",
+    "observedAt": "2026-12-15",
+    "referenceCommit": "9dec8f1186220ad7d5f07473fc727abdaf1e2e9e",
+    "runtimeLock": "acceptance/runtime/package-lock.json",
+    "packageVerification": "bash recovery/verify.sh",
+    "privateVerification": "bash compatibility/m29/verify.sh",
+    "privateInputSha256": "431dee848f80bcde5afbd419e6ece93184bc467ff750e6206c6522383ac3f7fb",
+    "recoveryScope": "Stopped synthetic stores only; no supported version transition",
+    "releaseDecision": "HOLD",
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
@@ -152,7 +164,11 @@
     "docs/verification/M25.md",
     "docs/verification/M26.md",
     "docs/verification/M27.md",
-    "docs/verification/M28.md"
+    "docs/verification/M28.md",
+    "docs/verification/M29.md",
+    "docs/upgrades/M29-recovery.md",
+    "docs/upgrades/M29-parent.md",
+    "docs/upgrades/M29-runtime.md"
   ],
   "limitations": [
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",

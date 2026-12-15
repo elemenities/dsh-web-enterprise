@@ -291,7 +291,9 @@ bash acceptance/rc1-release.sh
    under `/tmp` with a fresh home, caches and web profile. It installs
    Node 26.13.1, `@deepseek-ai/dsh@0.3.0-rc.1`, pnpm 11.28.5, ws 8.21.3,
    Playwright 1.56.1 and Chromium build 1194. The runtime supplies the
-   `@deepseek-ai/*` peers.
+   `@deepseek-ai/*` peers. The attended and automated checks share npm
+   11.13.0 and the reviewed `acceptance/runtime/package-lock.json`. A
+   checksum mismatch stops setup; do not resolve a replacement graph.
    The launcher stages package metadata, patch, README, `lib`, `src`,
    tests and acceptance once. Both phases use this private snapshot.
 2. **Focused.** All eight test files must pass without skips: admission,

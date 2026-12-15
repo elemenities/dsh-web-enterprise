@@ -4,9 +4,12 @@ umask 077
 cd "$(dirname "$0")/.."
 [[ $# -eq 0 || ( $# -eq 1 && $1 == --attended && -t 0 ) ]]
 [[ $(uname -sm) == 'Linux x86_64' ]]
+printf '%s  recovery/package-lock.json\n' a641b63ddfe0880e873677ee1c9ef07b8e5003780a2081d926f0f891de48c2c2 | sha256sum -c -
+printf '%s  recovery/profile/package.json\n' ba82ef6dcf609cec0bef523d1339243151639632176c410d158aa956a54d7f71 | sha256sum -c -
 reference=e3af57591cbadf5fd79ddaa59067db6f7caa04a7
 root=$(mktemp -d /tmp/dsh-recovery.XXXXXXXXXX)
-trap 'rm -rf -- "$root"' EXIT
+# Restore write access only for cleanup of frozen fixture directories.
+trap 'find "$root/work" -type d -exec chmod u+w {} +; rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{home,dsh,agents,config,data,cache,state,tmp,pnpm,work,runtime/{reference/package,a,b}}
 git archive "$reference" -- lib src README.md package.json cordis.patch.yml | tar xf - -C "$root/runtime/reference/package"
 (
@@ -22,21 +25,7 @@ env -i HOME="$root/home" DSH_HOME="$root/dsh" DSH_AGENTS_HOME="$root/agents" DSH
   ROOT="$root" PATH="$npm_dir:$node_dir:/usr/bin:/bin" CLI="$root/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" \
   PLUGIN="$root/runtime/check" RC1_CHROMIUM="$root/chrome/chrome-linux/chrome" bash -euo pipefail <<'CHECK'
 repo=$PWD
-cd "$ROOT/work"
-opts=(--ignore-scripts --no-audit --no-fund)
-npm install "${opts[@]}" --prefix "$ROOT/node" --save-exact node-linux-x64@26.13.1 npm@11.13.0
-node <<'TOOLS'
-const { packages } = require(process.env.ROOT + '/node/package-lock.json');
-const assert = require('node:assert/strict');
-assert.equal(packages['node_modules/node-linux-x64'].integrity, 'sha512-PCkqT4dt05O59VMEPf1K1gG5wNuTom335o1D+603YoLJ/sZvofq3CzKZKmaaNjAImwYtBQH7twPwXYM0nViCXQ==');
-assert.equal(packages['node_modules/npm'].integrity, 'sha512-cRmhaghDWA1lFgl3Ug4/VxDJdPBK/U+tNtnrl9kXunFqhWw1x4xL5txkNn7qzPuVfvXOmXyjHpMwsuk2uisbkg==');
-TOOLS
-export PATH="$ROOT/node/node_modules/node-linux-x64/bin:$ROOT/node/node_modules/.bin:$PATH"
-[[ $(node --version) == v26.13.1 && $(npm --version) == 11.13.0 ]]
-cd "$ROOT/runtime"
-npm install "${opts[@]}" --package-lock-only --save-exact @deepseek-ai/dsh@0.3.0-rc.1 pnpm@11.28.5 ws@8.21.3 playwright@1.56.1
-printf '%s  package-lock.json\n' 0aabba825851ee5c640a1e8d4729129a9101e74743080d53be03739c8ba564ea | sha256sum -c -
-npm ci "${opts[@]}"
+source "$repo/acceptance/runtime/prepare.sh"
 export PATH="$ROOT/runtime/node_modules/.bin:$PATH"
 for id in a b; do
   mkdir -p "$id/source/recovery"
@@ -51,6 +40,17 @@ for id in reference a b; do
 done
 cmp "${artifacts[1]}" "${artifacts[2]}"
 diff -qr a/package b/package
+node --input-type=module - "$repo/compatibility/supported-versions.json" "${artifacts[@]}" <<'PACKS'
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+const [manifest, reference, ...candidates] = process.argv.slice(2);
+const { rollback, sourceRecovery } = JSON.parse(readFileSync(manifest));
+const integrity = file => 'sha512-' + createHash('sha512').update(readFileSync(file)).digest('base64');
+assert.equal(integrity(reference), rollback.verifiedArtifact);
+for (const file of candidates) assert.equal(integrity(file), sourceRecovery.packedPluginIntegrity);
+console.log('Pinned reference and both candidate tarball digests matched');
+PACKS
 for id in reference a; do
   cp -R "$repo"/{acceptance,test} "$id/package/"
 done

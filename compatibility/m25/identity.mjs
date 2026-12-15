@@ -32,6 +32,7 @@ export class Directory {
     item.revision++;
   }
   set available(value) { this.#available = value; }
+  configuration() { return structuredClone([...this.#entries.values()]); }
   resolve({ issuer, subject, groups }, revision) {
     requireThat(this.#available, 503, 'policy_unavailable');
     const entry = this.#entries.get(keyOf(issuer, subject));

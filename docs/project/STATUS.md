@@ -1,6 +1,6 @@
 # Project status
 
-**M28 private administration checkpoint; cutover blocked.** Branch `milestones/m21-m29` for this series, one reviewed local commit per milestone. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+**M29 private release rehearsal; promotion blocked.** Branch `milestones/m21-m29` for this series, one reviewed local commit per milestone. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
 
 - Product snapshot `main` at `ac9fef81d65e667ccf66967ed3608f1a0da2a911` (`@duiba/dsh-web-enterprise@0.1.0-rc.5`). [Snapshot, parent and candidate](../../compatibility/supported-versions.json).
 - DSH candidate `dsh-v0.3.0-rc.1` at `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87`. Local CLI package version matches, but Node 26.1.0 is below its engine floor; no isolated checkout peers.
@@ -12,8 +12,9 @@
 - [M26 checks](../verification/M26.md): opt-in Standard with a single approval-gated note tool, explicit managed projects, membership-scoped history and text files. New Chat resets to personal Chat. No instructions, shell, child agents or connectors. M25-only mode retains the records.
 - [M27 checks](../verification/M27.md): separate Temporary Chat grant, same-login rejoin, absolute lease and disposable native worker. Synthetic local model only. No temporary Standard, files or project access. Default off; no production retention assurance.
 - [M28 checks](../verification/M28.md): tenant role and group policy, effective access preview, explicit confirmation and rollback, scoped audit, admission limits and reversible appearance settings. Private lab only; operational duties confer no content access. Synthetic measurements are not capacity estimates.
+- [M29 checks and decision](../verification/M29.md): same locked rc.1 graph, two identical recovered packages and separate [synthetic recovery](../upgrades/M29-recovery.md). [Parent](../upgrades/M29-parent.md) already contained; [runtime](../upgrades/M29-runtime.md) comparison only. No new version adopted.
 - [Threat model](../architecture/THREAT-MODEL.md) · [feature map](../architecture/LEGACY-FEATURE-MAP.md) · [transition ADR](../architecture/ADR-001-fork-transition.md). No shared exposure while P0 gates are open.
 
-**Next decision:** M29.A requires separate authorization and an explicit candidate scope with evidence for exclusions. M23.E still needs authoritative attribution and supply-chain clearance (FORK-02, SEC-12), `bash recovery/verify.sh --attended` with a human operator, and separate cutover review. M24–M28 are isolated experiments only. No promotion, redistribution or shared deployment.
+**Next decision:** obtain authoritative attribution and supply-chain clearance (FORK-02, SEC-12) and complete `bash recovery/verify.sh --attended` with a human operator. Before any cutover require an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
 
 [Roadmap](ROADMAP.md) · [Task graph](TASK-GRAPH.md) · [Dispatch one approved packet](../../.agents/prompts/milestones/RUN.md)
