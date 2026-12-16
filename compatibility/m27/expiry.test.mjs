@@ -14,7 +14,7 @@ const feedBodies = (page) => page.locator('#temp-feed .msg-body');
 const feedText = (page) => page.locator('#temp-feed .msg-body').allInnerTexts();
 
 test('Chrome: Solo temporary-only room expires a held turn with no persistent fallback', async t => {
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome', headless: true,
     args: ['--ignore-certificate-errors-spki-list=' + pin, '--no-proxy-server', '--disable-background-networking'] });
   t.after(() => browser.close());
   const lab = await temporaryLab(t, { ttlMs: 6500 });

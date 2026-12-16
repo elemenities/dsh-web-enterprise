@@ -28,7 +28,7 @@ async function noStorage(page) {
 }
 
 test('Chrome: temporary Chat is an authorized-only retention policy, never a durable chat', async t => {
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome', headless: true,
     args: ['--ignore-certificate-errors-spki-list=' + pin, '--no-proxy-server', '--disable-background-networking'] });
   t.after(() => browser.close());
   const lab = await temporaryLab(t);
@@ -190,7 +190,7 @@ test('Chrome: temporary Chat is an authorized-only retention policy, never a dur
 // Complement the API/volume sweeps with an actual foreground Chrome view.
 // Never save the active page, storage state, network traces or message text.
 test('Chrome clears live content and browser storage across the termination matrix', async t => {
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome', headless: true,
     args: ['--ignore-certificate-errors-spki-list=' + pin, '--no-proxy-server', '--disable-background-networking'] });
   t.after(() => browser.close());
   for (const reason of ['expiry', 'logout', 'revoke', 'death', 'restart']) {

@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { zstdDecompressSync } from 'node:zlib';
 
-const root = process.env.M24_ROOT;
+const root = process.env.M24_ROOT ? realpathSync(process.env.M24_ROOT) : process.env.M24_ROOT;
 const runtime = createRequire(join(root, 'runtime/package.json'));
 const { checkSessionLog } = await import(runtime.resolve('@deepseek-ai/dsh-session'));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -23,7 +23,7 @@ const row = (table, key) => {
 
 function directory(dir) {
   const path = resolve(dir);
-  requireEvidence(path.startsWith(join(root, 'work') + '/') && realpathSync(dir) === path && lstatSync(dir).isDirectory(), 'unsafe directory');
+  requireEvidence(path.startsWith(realpathSync(join(root, 'work')) + '/') && realpathSync(dir) === realpathSync(path) && lstatSync(dir).isDirectory(), 'unsafe directory');
   return path;
 }
 

@@ -6,18 +6,15 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const image = 'ubuntu@sha256:c098726dd9b9733f3e885f8de0ef375206a311b0a317eadc40d347b1115fb944';
+const image = 'm24-node:local';
 const endpoint = ['--host', 'unix:///var/run/docker.sock'];
 const docker = (...args) => execFileSync('docker', [...endpoint, ...args], {
   encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
 }).trim();
 const mount = (source, target, mode = 'readonly') => ['--mount', `type=bind,src=${source},dst=${target},${mode}`];
-const root = process.env.M24_ROOT;
+const root = process.env.M24_ROOT ? realpathSync(process.env.M24_ROOT) : process.env.M24_ROOT;
 const limit = 30000;
-const node = [
-  ...mount(process.execPath, '/usr/bin/node'),
-  ...mount('/lib/x86_64-linux-gnu/libatomic.so.1', '/usr/lib/x86_64-linux-gnu/libatomic.so.1'),
-];
+const node = [];
 const processBirth = pid => {
   try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ')[19]; }
   catch (error) {
@@ -40,7 +37,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
   let marker;
   if (restored) {
     // Only a verified, stopped fixture generation. Never mount the backup.
-    assert.ok(!temporary && !sdk && realpathSync(restored.dir).startsWith(join(root, 'work') + '/'));
+    assert.ok(!temporary && !sdk && realpathSync(restored.dir).startsWith(realpathSync(join(root, 'work')) + '/'));
     cpSync(restored.dir, state, { recursive: true, force: false, errorOnExist: true });
     marker = readFileSync(join(state, 'work/marker'), 'utf8');
     execFileSync('setfacl', ['-R', '-m', `u:${uid}:rwX`, state]);
@@ -101,7 +98,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
   // ownership changes, or host writes chosen by a native session or filename.
   function snapshot(destination) {
     assert.ok(!running && !temporary);
-    assert.ok(realpathSync(destination).startsWith(join(root, 'work') + '/'));
+    assert.ok(realpathSync(destination).startsWith(realpathSync(join(root, 'work')) + '/'));
     assert.deepEqual(readdirSync(destination), []);
     const rows = JSON.parse(docker('run', '--rm', ...restricted(uid), ...node,
       ...mount(state, '/state'), '--workdir', '/state', image, '/usr/bin/node', '-e', `
@@ -173,7 +170,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
       execFileSync('setfacl', ['-m', `u:${uid}:r`, key]);
     }
     const args = ['run', '--name', name, '--init', '--interactive', '--rm', ...restricted(uid), ...storage,
-      ...mount(join(root, 'runtime/node_modules'), '/opt/runtime/node_modules'), ...mount(code, '/opt/runtime/probe'),
+      ...mount(code, '/opt/runtime/probe'), ...mount(join(root, 'runtime/node_modules'), '/opt/runtime/node_modules'),
       ...node, ...sdk ? [] : mount(key, '/run/m24'),
       '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m', '--workdir', temporary ? '/state' : '/state/work',
       '-e', 'HOME=/state', '-e', 'DSH_HOME=/state/dsh', '-e', 'DSH_AGENTS_HOME=/state/agents', '-e', 'DSH_PERMISSION_MODE=read-only',

@@ -2,7 +2,7 @@
 // path. All application and issuer listeners are ephemeral HTTPS loopback.
 import { Context } from '@deepseek-ai/cordis';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { startIssuer } from './issuer.mjs';
 import { Directory } from './identity.mjs';
@@ -10,7 +10,7 @@ import { Supervisor } from './chat.mjs';
 import { apply } from './application.mjs';
 
 export const tls = { key: readFileSync(process.env.M25_KEY), cert: readFileSync(process.env.M25_CERT) };
-export const scratch = () => mkdtempSync(join(process.env.M24_ROOT, 'work/personal-'));
+export const scratch = () => mkdtempSync(join(realpathSync(process.env.M24_ROOT), 'work/personal-'));
 export const grant = { environmentEnabled: true, nativeChat: true, persistent: true,
   grants: ['chat', 'model:local', 'create', 'send', 'read', 'search', 'update', 'delete'] };
 

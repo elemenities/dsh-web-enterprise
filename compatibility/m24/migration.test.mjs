@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { zstdCompressSync } from 'node:zlib';
 import { capture } from './capture.mjs';
 import { dryRun, manifest, migrate, reconstructLog, sealSnapshot } from './migrate.mjs';
 
-const root = process.env.M24_ROOT;
+const root = process.env.M24_ROOT ? realpathSync(process.env.M24_ROOT) : process.env.M24_ROOT;
 const runtime = createRequire(join(root, 'runtime/package.json'));
 const { buildForkSeed } = await import(runtime.resolve('@deepseek-ai/dsh-session'));
 const temp = () => mkdtempSync(join(root, 'work/migration-'));
@@ -20,6 +20,7 @@ const unit = (dir, name, version, global, tables) => writeFileSync(unitFile(dir,
 // *second* copy. Auth startup can seed built-in roles even on a read path.
 const source = mkdtempSync(join(root, 'runtime/reference-'));
 cpSync(join(import.meta.dirname, '../../package.json'), join(source, 'package.json'));
+writeFileSync(join(source, 'package.json'), JSON.stringify({ type: 'module' }));
 for (const name of ['host', 'core']) {
   cpSync(join(import.meta.dirname, '../../lib', name), join(source, name), { recursive: true });
 }

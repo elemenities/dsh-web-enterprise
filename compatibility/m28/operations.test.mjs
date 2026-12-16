@@ -88,10 +88,12 @@ test('rate budget does not strand active work and refreshes only at the window b
   const actor = await signIn(lab);
   const { id } = await actor.api(list, 'POST', prompt('cancel'));
   await actor.api(list, 'GET', undefined, 429);
-  await actor.api(`${list}/${id}/cancel`, 'POST', {});
   now += 59_999;
   await actor.api(list, 'GET', undefined, 429);
   now++;
+  const feed = stream(await actor.raw(`${list}/${id}/events`, 'GET'));
+  await until(feed, s => s.draft === 'reply:');
+  await actor.api(`${list}/${id}/cancel`, 'POST', {});
   await terminal(actor, id, 'aborted');
 });
 

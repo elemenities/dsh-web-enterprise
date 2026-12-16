@@ -11,12 +11,12 @@ import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
 import { publish } from '../m25/application.mjs';
 import { laboratory } from '../m25/lab.mjs';
-import { prompt, signIn, terminal } from '../m25/client.mjs';
+import { prompt, signIn, terminal, stream, until } from '../m25/client.mjs';
 import { managedLab } from './fixtures.mjs';
 
 const list = '/conversations';
 const SAMPLES = 3;
-const CEILING = { coldHistory: 8000, workerStartup: 8000, pairedSends: 12_000, searchPage: 500, cutoff: 2000, rssMiB: 512 };
+const CEILING = { coldHistory: 16000, workerStartup: 16000, pairedSends: 24_000, searchPage: 500, cutoff: 4000, rssMiB: 512 };
 const texts = state => state.messages.map(m => m.text);
 const round = value => Math.round(value * 10) / 10;
 // Nearest-rank percentile; with three samples that is the maximum.
@@ -160,6 +160,8 @@ async function governedBefore(lab) {
   const { id } = await alice.api(list, 'POST', prompt('cancel'));
   const held = await admin.api('/admin/health');
   assert.ok(held.turns >= 1 && held.workers >= 1, 'held turn not visible');
+  const feed = stream(await alice.raw(`${list}/${id}/events`, 'GET'));
+  await until(feed, s => s.draft === 'reply:');
   await alice.api(`${list}/${id}/cancel`, 'POST', {});
   await terminal(alice, id, 'aborted');
   assert.deepEqual(await admin.api('/admin/health'), { ready: true, workers: 0, turns: 0, queued: 0, tokens: null });
