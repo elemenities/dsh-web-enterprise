@@ -17,7 +17,7 @@ async function send(page, text) {
 }
 
 test('Chrome: project files, mobile approval, New chat reset, stale membership, personal Agent downgrade and rollback', async t => {
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome', headless: true,
     args: ['--ignore-certificate-errors-spki-list=' + pin, '--no-proxy-server', '--disable-background-networking'] });
   t.after(() => browser.close());
   const lab = await scenario(t);

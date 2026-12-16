@@ -31,7 +31,7 @@ async function shot(page) {
 }
 
 test('Chrome: scoped administration in the real admin UI, desktop and mobile', async t => {
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome', headless: true,
     args: ['--ignore-certificate-errors-spki-list=' + pin, '--no-proxy-server', '--disable-background-networking'] });
   t.after(() => browser.close());
   t.diagnostic('Browser ' + browser.version());

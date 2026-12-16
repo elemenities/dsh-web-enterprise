@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import WebSocket from 'ws';
+import { chromium } from 'playwright';
 import { defaultReferences, sessions, persisted } from './rc1-sessions.mjs';
 import { triggers } from './rc1-events.mjs';
 import {
@@ -50,7 +51,7 @@ function install(diag) {
 	assert.deepEqual(readdirSync(home), [], 'refusing an existing profile');
 	const modules = join(root, 'runtime/node_modules');
 	assert.equal(cli, join(modules, '@deepseek-ai/dsh/lib/bin.js'));
-	assert.equal(process.execPath, join(root, 'node/node_modules/node-linux-x64/bin/node'));
+	assert.equal(process.execPath, join(root, `node/node_modules/node-${process.platform}-${process.arch}/bin/node`));
 	assert.equal(process.env.PATH.split(':')[0], join(modules, '.bin'));
 	for (const [name, version] of Object.entries({ ws: '8.21.3', playwright: '1.56.1' })) {
 		const path = fileURLToPath(import.meta.resolve(`${name}/package.json`));
@@ -335,7 +336,67 @@ async function withoutAccess(api) {
 	await deniedSocket(api.socket(user), 503);
 }
 
-test('packed rc.1 web profile', async t => {
+// Separate from the attended release receipt. This exercises the actual
+// shipped package, including its form, cookie and roster after a reload.
+async function loginSmoke(t) {
+	let stage = 'install';
+	let status;
+	try {
+		const diag = message => t.diagnostic(message);
+		const { integrity } = install(diag);
+		t.diagnostic(`${process.platform}/${process.arch} Node ${process.version} DSH rc.1 ${integrity}`);
+		stage = 'boot';
+		await boot(diag, async api => {
+			stage = 'guest and origin checks';
+			await checkGuest(api, password());
+			stage = 'browser startup';
+			const browser = await chromium.launch({ executablePath: process.env.RC1_CHROMIUM });
+			try {
+				t.diagnostic(`Chromium ${browser.version()}`);
+				const page = await browser.newPage();
+				page.setDefaultTimeout(15000);
+				const { origin } = api;
+				stage = 'login page';
+				const form = await page.goto(`${origin}/login`);
+				assert.equal(form.status(), 200);
+				await page.locator('#username').fill(accounts.admin.username);
+				await page.locator('#password').fill(accounts.admin.password);
+				stage = 'submit';
+				const [response] = await Promise.all([
+					page.waitForResponse(`${origin}/api/auth/login`),
+					page.locator('#submit').click(),
+				]);
+				status = response.status();
+				assert.equal(status, 200);
+				status = undefined;
+				stage = 'cookie and shell';
+				await page.waitForURL(`${origin}/`);
+				const cookie = (await page.context().cookies(origin)).find(c => c.name === 'dsh_session');
+				assert.ok(cookie?.httpOnly && cookie.sameSite === 'Strict');
+				// Navigation can discard the login POST body. Check the principal
+				// restored by the browser's own cookie jar instead.
+				const session = await page.request.get(`${origin}/api/auth/session`);
+				const user = { cookie: `${cookie.name}=${cookie.value}`, principal: (await session.json()).principal };
+				assert.equal(user.principal.username, 'admin');
+				await checkSession(api, user, true);
+				stage = 'authenticated reload';
+				await page.reload();
+				await page.locator('div[aria-label$=" 管理员"]').getByText('admin', { exact: true }).waitFor();
+				await page.locator('[data-composer-input]:visible').waitFor();
+				stage = 'logout and revocation';
+				await checkLogout(api, user);
+				await checkSession(api, user, false);
+				assert.equal((await page.reload()).status(), 401);
+			} finally { await browser.close(); }
+		});
+	} catch {
+		// Do not forward a browser call log, submitted credentials or headers.
+		throw new Error(`Login smoke failed: ${stage}${status ? ` (HTTP ${status})` : ''}`);
+	}
+}
+
+if (process.env.RC1_LOGIN_SMOKE === '1') test('installed local account login', loginSmoke);
+else test('packed rc.1 web profile', async t => {
 	const caches = new Map();
 	const diag = (message, cache) => {
 		if (cache === undefined) return t.diagnostic(message);

@@ -8,6 +8,18 @@ Check [current status](../../../docs/project/STATUS.md) and [packet dependencies
 
 **Branch contract (M21–M29):** continue on `milestones/m21-m29`, created from `main` at `ac9fef81d65e667ccf66967ed3608f1a0da2a911`. The integration owner makes one local commit per authorized milestone after review, including its evidence and any unresolved gates. Do not create per-letter branches or commits, include unrelated files, push, or treat a checkpoint commit as approval for the next milestone.
  
+## Product series: M30–M39
+
+Stay on `milestones/m30-m39`, branched from `2c6532a967be659e30e3b67fbb7617b5f76b4c76` after the Mac lab changes. Retain the previous series as evidence; do not base a new branch on `main`. Earlier commit permissions do not authorize new commits. Only the integration owner may make one local commit per **authorized** milestone after review. Keep `RC1_ACCEPTANCE_PLAN.md` and unrelated changes out. Never send the whole ten-packet plan to one worker.
+
+> Execute M30 on the current series branch. Read `.agents/prompts/milestones/RUN.md` and its `M30.md`, then only the required gates and dependency evidence. Implement and verify locally, report missing platforms, stop before commit and M31.
+
+For the next authorized ID, substitute its number and successor. When resuming, supply the first unfinished letter and its last failed assertion. Use the Basalt invocation below with that instruction instead of the M21 example. Coordinator checks model identity before assigning edits. Carry forward **only** the dependency's accepted public contracts, candidate identity, known denials and open gates. A missing dependency blocks its consumer, not independent preparation. No automatic milestone chain.
+
+**What counts as progress.** `compatibility/m24`–`m29` are test oracles and synthetic fixtures, not a product server. `recovery/` reproduces the previous UI, not Stillroom. M30 exercises the currently shipped product. M31 onward prove each feature from a fresh **installed package** through the supported launcher, with no source checkout, fixture issuer/model or test controller required in production. Do not mount two writable systems on the same records, put shared authority in the client, or publish a duplicate unguarded listener. Retain a reversible, separately invoked legacy profile. Keep feature gates closed until proven.
+
+**Shared proposed test interface.** M31 introduces `bash acceptance/product.sh <stage>`; each owner extends that one runner (`build`, `identity`, `api`, `shell`, `chat`, `admin`, `projects`, `temporary`, `release`). Until implemented these are acceptance targets, not commands claimed to work. Use private homes, bounded timeouts, test-only provider injection and cleanup. A missing platform or dependency is not a silent skip. Store actual test names, platform/CPU/browser, input digests, verdicts, reviewer and a short next-packet handoff in `docs/verification/Mnn.md`. Host login/build and isolated workers have separate support matrices; no Linux-only receipt certifies a Mac.
+
 ## Dispatch
 
 The coordinator sends the instruction, not a blanket `start`. The executor owns the selected packet; a separate reviewer checks the actual artifacts. In OMP use the exact operator-selected model. The optional `basalt.yml` overlay routes the five bundled worker roles to Basalt for **this invocation only**. It does not configure DSH or modify user preferences. From the repository root, for an authorized interactive run:

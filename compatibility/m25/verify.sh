@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/../prepare-rc1.sh"
+lab_chrome "${1-}"
 printf '%s  compatibility/m25/package-lock.json\n' 55c7500da1d133cf3c631a3f7e3c32f07fa6b905dd8f2660ab50d22e126c04ae | sha256sum -c -
 lab="$root/runtime/lab"
 mkdir -p "$lab/reference/lib"
 cp -R compatibility/{m24,m25,m26,m27,m28} "$lab/"
+# The staged worker uses the same image pin as the preflight.
+cp compatibility/supported-versions.json "$lab/"
 cp -R lib/core lib/host "$lab/reference/lib/"
 cp package.json "$lab/reference/"
 env -i HOME="$root/home" PATH="$(dirname "$node_bin"):$root/node/node_modules/.bin:$PATH" npm_config_cache="$root/cache" \
@@ -26,5 +29,5 @@ case ${1:-} in
   *) echo 'usage: verify.sh [--projects|--temporary|--management|--rehearsal]' >&2; exit 2 ;;
 esac
 env -i M24_ROOT="$root" PATH="$PATH" HOME="$root/home" TMPDIR="$root/tmp" \
-  M25_KEY="$root/key.pem" M25_CERT="$root/cert.pem" NODE_EXTRA_CA_CERTS="$root/cert.pem" \
+  M25_KEY="$root/key.pem" M25_CERT="$root/cert.pem" NODE_EXTRA_CA_CERTS="$root/cert.pem" CHROME_PATH="$CHROME_PATH" \
   "$node_bin" --dns-result-order=ipv4first --test --test-reporter=spec --test-concurrency=2 "${tests[@]}"

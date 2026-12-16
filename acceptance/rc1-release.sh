@@ -14,20 +14,24 @@ cleanup() {
 exec 3>&2 2>/dev/null
 trap 'cleanup; printf "ERROR setup\n" >&3; exit 1' EXIT
 trap 'exit 1' HUP INT TERM
-[[ $# -eq 0 && -t 0 && ${BASH_SOURCE[0]} -ef acceptance/rc1-release.sh ]]
-[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]
+[[ ${BASH_SOURCE[0]} -ef acceptance/rc1-release.sh ]]
+[[ ( $# -eq 0 && -t 0 ) || ( $# -eq 1 && $1 == --smoke ) ]]
+source acceptance/runtime/platform.sh
+select_platform "$(uname -sm)"
 for input in package.json cordis.patch.yml README.md lib src test acceptance/rc1-release.mjs; do
   [[ -e $input ]]
 done
 CHECKOUT=$(pwd -P)
 node_bin=$(env -i PATH="$PATH" node -p 'process.execPath')
 node_dir=$(dirname "$node_bin")
-PATH="$node_dir:/usr/bin:/bin"
-for tool in env bash node npm curl unzip mktemp mkdir cp rm; do
+npm_dir=$(dirname "$(type -P npm)")
+PATH="$npm_dir:$node_dir:/usr/bin:/bin"
+for tool in env bash node npm curl unzip tar mktemp mkdir cp rm; do
   type -P "$tool" >/dev/null
 done
 
 ROOT=$(mktemp -d /tmp/dsh-rc1.XXXXXXXXXX)
+ROOT=$(cd "$ROOT" && pwd -P)
 mkdir -p "$ROOT"/{home,dsh,agents,config,data,cache,state,tmp,pnpm,work,runtime}
 clean=(
   env -i ROOT="$ROOT" PLUGIN="$ROOT/runtime/check" HOME="$ROOT/home" PATH="$PATH"
@@ -40,21 +44,26 @@ mkdir "$ROOT/runtime/check"
 cp -R "$CHECKOUT"/{package.json,cordis.patch.yml,README.md,lib,src,test,acceptance} "$ROOT/runtime/check/"
 "${clean[@]}" bash -eu 3>&- >"$ROOT/setup.log" 2>&1 <<'SETUP'
 source "$PLUGIN/acceptance/runtime/prepare.sh"
-curl -fsSL https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1194/chromium-linux.zip -o "$ROOT/tmp/chromium.zip"
-unzip -q "$ROOT/tmp/chromium.zip" -d "$ROOT/chrome"
+install_chromium
 SETUP
 
 cd "$ROOT/runtime/check"
-[[ -x $ROOT/node/node_modules/node-linux-x64/bin/node ]]
+runtime_node="$ROOT/node/node_modules/$node_package/bin/node"
+[[ -x $runtime_node && -x $ROOT/chrome/$chromium_exe ]]
 # Only the driver inherits the terminal for review and owns the decision.
 trap cleanup EXIT
 exec 2>&3 3>&-
+clean+=(
+  PATH="$ROOT/runtime/node_modules/.bin:${runtime_node%/*}:$ROOT/node/node_modules/.bin:$node_dir:/usr/bin:/bin"
+  RC1_CHROMIUM="$ROOT/chrome/$chromium_exe"
+  CLI="$ROOT/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js"
+)
+if [[ ${1-} == --smoke ]]; then
+  "${clean[@]}" RC1_LOGIN_SMOKE=1 "$runtime_node" --test --test-reporter=spec acceptance/rc1.mjs
+  exit 0
+fi
 status=0
-"${clean[@]}" \
-  PATH="$ROOT/runtime/node_modules/.bin:$ROOT/node/node_modules/node-linux-x64/bin:$node_dir:/usr/bin:/bin" \
-  RC1_CHROMIUM="$ROOT/chrome/chrome-linux/chrome" \
-  CLI="$ROOT/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-  "$ROOT/node/node_modules/node-linux-x64/bin/node" acceptance/rc1-release.mjs || status=$?
+"${clean[@]}" "$runtime_node" acceptance/rc1-release.mjs || status=$?
 case $status in
   0|2) exit "$status" ;;
   *) exit 1 ;;

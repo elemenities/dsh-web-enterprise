@@ -2,19 +2,31 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import versions from '../supported-versions.json' with { type: 'json' };
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const image = 'm24-node:local';
+const image = versions.privateExecutionExperiment.image;
+assert.match(image, /^ubuntu@sha256:[a-f0-9]{64}$/);
 const endpoint = ['--host', 'unix:///var/run/docker.sock'];
 const docker = (...args) => execFileSync('docker', [...endpoint, ...args], {
   encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
 }).trim();
 const mount = (source, target, mode = 'readonly') => ['--mount', `type=bind,src=${source},dst=${target},${mode}`];
-const root = process.env.M24_ROOT ? realpathSync(process.env.M24_ROOT) : process.env.M24_ROOT;
+const root = realpathSync(process.env.M24_ROOT);
+const work = join(root, 'work');
+function privateDirectory(path) {
+  return path.startsWith(work + '/') && realpathSync(path) === path && lstatSync(path).isDirectory();
+}
 const limit = 30000;
-const node = [];
+// The pinned Linux x64 worker driver. Its runtime libraries are bind-mounted
+// read-only from the verified host; no unpinned local image is trusted here.
+// A different worker platform needs its own qualified driver, never this file.
+const node = [
+  ...mount(process.execPath, '/usr/bin/node'),
+  ...mount('/lib/x86_64-linux-gnu/libatomic.so.1', '/usr/lib/x86_64-linux-gnu/libatomic.so.1'),
+];
 const processBirth = pid => {
   try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ')[19]; }
   catch (error) {
@@ -37,7 +49,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
   let marker;
   if (restored) {
     // Only a verified, stopped fixture generation. Never mount the backup.
-    assert.ok(!temporary && !sdk && realpathSync(restored.dir).startsWith(realpathSync(join(root, 'work')) + '/'));
+    assert.ok(!temporary && !sdk && privateDirectory(restored.dir));
     cpSync(restored.dir, state, { recursive: true, force: false, errorOnExist: true });
     marker = readFileSync(join(state, 'work/marker'), 'utf8');
     execFileSync('setfacl', ['-R', '-m', `u:${uid}:rwX`, state]);
@@ -98,7 +110,7 @@ export function sandbox(t, { sdk = false, uid = 41001, session = randomUUID(), m
   // ownership changes, or host writes chosen by a native session or filename.
   function snapshot(destination) {
     assert.ok(!running && !temporary);
-    assert.ok(realpathSync(destination).startsWith(realpathSync(join(root, 'work')) + '/'));
+    assert.ok(privateDirectory(destination));
     assert.deepEqual(readdirSync(destination), []);
     const rows = JSON.parse(docker('run', '--rm', ...restricted(uid), ...node,
       ...mount(state, '/state'), '--workdir', '/state', image, '/usr/bin/node', '-e', `

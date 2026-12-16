@@ -1,6 +1,9 @@
 # Project status
 
-**M29 private release rehearsal; promotion blocked.** Branch `milestones/m21-m29` for this series, one reviewed local commit per milestone. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+**M30 in progress · native Mac login evidence outstanding.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+
+- [M30 checks](../verification/M30.md): installed Linux login and recovery passed. Run `bash acceptance/rc1-release.sh --smoke` from a native macOS checkout to exercise the shipped package in isolation. Apple Silicon and Intel runs are unverified; no credential changes. The worker harness requires a separate Linux x64 host.
+- [M30–M39 execution plan](TASK-GRAPH.md): move the independent UI and API into an installable Cordis profile in reviewed slices. The current product still uses the legacy UI.
 
 - Product snapshot `main` at `ac9fef81d65e667ccf66967ed3608f1a0da2a911` (`@duiba/dsh-web-enterprise@0.1.0-rc.5`). [Snapshot, parent and candidate](../../compatibility/supported-versions.json).
 - DSH candidate `dsh-v0.3.0-rc.1` at `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87`. Local CLI package version matches, but Node 26.1.0 is below its engine floor; no isolated checkout peers.
@@ -15,6 +18,6 @@
 - [M29 checks and decision](../verification/M29.md): same locked rc.1 graph, two identical recovered packages and separate [synthetic recovery](../upgrades/M29-recovery.md). [Parent](../upgrades/M29-parent.md) already contained; [runtime](../upgrades/M29-runtime.md) comparison only. No new version adopted.
 - [Threat model](../architecture/THREAT-MODEL.md) · [feature map](../architecture/LEGACY-FEATURE-MAP.md) · [transition ADR](../architecture/ADR-001-fork-transition.md). No shared exposure while P0 gates are open.
 
-**Next decision:** obtain authoritative attribution and supply-chain clearance (FORK-02, SEC-12) and complete `bash recovery/verify.sh --attended` with a human operator. Before any cutover require an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
+**Next decision:** collect both native Mac receipts and isolate any remaining login error before claiming platform support. M31 requires separate authorization. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
 
 [Roadmap](ROADMAP.md) · [Task graph](TASK-GRAPH.md) · [Dispatch one approved packet](../../.agents/prompts/milestones/RUN.md)

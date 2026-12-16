@@ -152,6 +152,16 @@
     "releaseDecision": "HOLD",
     "cutover": "BLOCKED"
   },
+  "platformVerification": {
+    "milestone": "M30",
+    "referenceCommit": "2c6532a967be659e30e3b67fbb7617b5f76b4c76",
+    "installedLogin": "bash acceptance/rc1-release.sh --smoke",
+    "recovery": "bash recovery/verify.sh",
+    "hostChecks": { "linux-x64": "PASS", "darwin-arm64": "NOT RUN", "darwin-x64": "NOT RUN" },
+    "privateWorkerHost": "linux-x64",
+    "privateInputSha256": "422a0ed070ccefd4e04a883b98d3029d15be5abdd020c9a64fb6e5a8c166108a",
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
@@ -166,6 +176,7 @@
     "docs/verification/M27.md",
     "docs/verification/M28.md",
     "docs/verification/M29.md",
+    "docs/verification/M30.md",
     "docs/upgrades/M29-recovery.md",
     "docs/upgrades/M29-parent.md",
     "docs/upgrades/M29-runtime.md"

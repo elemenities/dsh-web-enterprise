@@ -1,6 +1,25 @@
-# Roadmap — M21–M29
+# Roadmap — enterprise product integration
 
 Use the [task graph](TASK-GRAPH.md) to open one checkpoint and the [dispatch protocol](../../.agents/prompts/milestones/RUN.md) to hand it off. A milestone closes on evidence, not on code landing. No skipped security gate is permission for exposure.
+
+## M30–M39 · installed product
+
+The operator should be able to install the package and launch the supported profile without the checkout. Each checkpoint extends the same candidate. Release remains on hold until M39 and a separate operator decision. See the [execution graph](TASK-GRAPH.md) for prerequisites, owners and packet links.
+
+| ID | User-visible outcome | Required proof |
+|---|---|---|
+| M30 | Run and diagnose current login on Linux and Mac | Installed web login, session and logout per native architecture; distinguish private worker support |
+| M31 | Rebuild and install a separate candidate | Deterministic packs, declared services, closed-by-default boot, legacy rollback |
+| M32 | Authenticate once, enforce policy centrally | Local and OIDC subjects remain distinct; denial, expiry and revocation |
+| M33 | Use a supported enterprise API | An authorized native Chat round trip through the installed adapter, direct-route negatives |
+| M34 | Launch Stillroom in the product | Independent shell, login and first turn from a clean profile, no native UI dependency |
+| M35 | Resume personal native Chat | Scoped history, reconnect and crash recovery without a workspace picker |
+| M36 | Manage roles and migrate existing access | Effective rights, audited rollback, offline mappings, ambiguous records denied |
+| M37 | Work in projects or approved Agent mode | Independent grants, native workspace and approval boundaries, concurrency and file safety |
+| M38 | Choose temporary retention | Separate entitlement, ephemeral worker and post-crash absence across storage and backup |
+| M39 | Know which exact artifact can be operated | Cross-platform installed regression, supported migration and rollback, individual gate decisions |
+
+## M21–M29 · historical checkpoints
 
 | ID | Phase | Outcome (target) | Exit condition | Status |
 |---|---|---|---|---|

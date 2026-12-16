@@ -3,18 +3,31 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 [[ $# -eq 0 || ( $# -eq 1 && $1 == --attended && -t 0 ) ]]
-[[ $(uname -sm) == 'Linux x86_64' ]]
-printf '%s  recovery/package-lock.json\n' a641b63ddfe0880e873677ee1c9ef07b8e5003780a2081d926f0f891de48c2c2 | sha256sum -c -
-printf '%s  recovery/profile/package.json\n' ba82ef6dcf609cec0bef523d1339243151639632176c410d158aa956a54d7f71 | sha256sum -c -
+source acceptance/runtime/platform.sh
+select_platform "$(uname -sm)"
+verify_sha256 a641b63ddfe0880e873677ee1c9ef07b8e5003780a2081d926f0f891de48c2c2 recovery/package-lock.json
+verify_sha256 ba82ef6dcf609cec0bef523d1339243151639632176c410d158aa956a54d7f71 recovery/profile/package.json
 reference=e3af57591cbadf5fd79ddaa59067db6f7caa04a7
 root=$(mktemp -d /tmp/dsh-recovery.XXXXXXXXXX)
+root=$(cd "$root" && pwd -P)
 # Restore write access only for cleanup of frozen fixture directories.
 trap 'find "$root/work" -type d -exec chmod u+w {} +; rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{home,dsh,agents,config,data,cache,state,tmp,pnpm,work,runtime/{reference/package,a,b}}
 git archive "$reference" -- lib src README.md package.json cordis.patch.yml | tar xf - -C "$root/runtime/reference/package"
 (
   cd "$root/runtime/reference/package"
-  find lib src package.json README.md cordis.patch.yml -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | grep '^da0d5df907187206408700a5c9608db757a58fd858d51159d411e780b19656ea '
+  # Preserve the historical sorted sha256sum inventory format on BSD too.
+  node --input-type=module <<'INVENTORY'
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
+const hash = createHash('sha256');
+for (const file of readdirSync('.', { recursive: true, withFileTypes: true })
+  .filter(entry => entry.isFile()).map(entry => relative('.', join(entry.parentPath, entry.name))).sort()) {
+  hash.update(`${createHash('sha256').update(readFileSync(file)).digest('hex')}  ${file}\n`);
+}
+if (hash.digest('hex') !== 'da0d5df907187206408700a5c9608db757a58fd858d51159d411e780b19656ea') throw new Error('reference drift');
+INVENTORY
 )
 # Only the launcher and npm are inherited. Never run against the caller's home.
 node_dir=$(dirname "$(node -p 'process.execPath')")
@@ -23,7 +36,7 @@ env -i HOME="$root/home" DSH_HOME="$root/dsh" DSH_AGENTS_HOME="$root/agents" DSH
   XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state" XDG_CACHE_HOME="$root/cache" \
   TMPDIR="$root/tmp" npm_config_cache="$root/cache/npm" PNPM_HOME="$root/pnpm" PLAYWRIGHT_BROWSERS_PATH="$root/browsers" \
   ROOT="$root" PATH="$npm_dir:$node_dir:/usr/bin:/bin" CLI="$root/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-  PLUGIN="$root/runtime/check" RC1_CHROMIUM="$root/chrome/chrome-linux/chrome" bash -euo pipefail <<'CHECK'
+  PLUGIN="$root/runtime/check" bash -euo pipefail <<'CHECK'
 repo=$PWD
 source "$repo/acceptance/runtime/prepare.sh"
 export PATH="$ROOT/runtime/node_modules/.bin:$PATH"
@@ -67,9 +80,7 @@ cp -R a/package "$PLUGIN"
 cd "$PLUGIN"
 node acceptance/rc1-unary-release.mjs
 node acceptance/rc1-direct-release.mjs
-curl -fsSL https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1194/chromium-linux.zip -o "$ROOT/tmp/chromium.zip"
-printf '%s  %s\n' 5ad70cf662e7090354edbe84e1a01ac531fd217f37f5001f0d2efbe0d152b396 "$ROOT/tmp/chromium.zip" | sha256sum -c -
-unzip -q "$ROOT/tmp/chromium.zip" -d "$ROOT/chrome"
+install_chromium
 node --test --test-reporter=spec acceptance/rc1.mjs
 CHECK
 if [[ ${1-} == --attended ]]; then

@@ -20,7 +20,6 @@ const unit = (dir, name, version, global, tables) => writeFileSync(unitFile(dir,
 // *second* copy. Auth startup can seed built-in roles even on a read path.
 const source = mkdtempSync(join(root, 'runtime/reference-'));
 cpSync(join(import.meta.dirname, '../../package.json'), join(source, 'package.json'));
-writeFileSync(join(source, 'package.json'), JSON.stringify({ type: 'module' }));
 for (const name of ['host', 'core']) {
   cpSync(join(import.meta.dirname, '../../lib', name), join(source, name), { recursive: true });
 }
@@ -185,6 +184,20 @@ test('migration refuses missing, conflicting, tampered and linked evidence befor
   assert.throws(() => dryRun(snapshot), /snapshot changed/);
   symlinkSync(dir, join(dir, 'foreign'));
   assert.throws(() => sealSnapshot(dir, temp(), scope), /unsafe entry/);
+});
+
+test('linked snapshot roots and ancestors are refused even inside the private tree', () => {
+  const parent = temp(), link = join(temp(), 'alias');
+  const child = join(parent, 'clean');
+  mkdirSync(child);
+  symlinkSync(parent, link);
+  const scope = { tenant: 'fixture', runtime: 'local', store: 'one' };
+  const snapshot = sealSnapshot(child, temp(), scope);
+  for (const alias of [link, join(link, 'clean')]) {
+    assert.throws(() => sealSnapshot(alias, temp(), scope), /unsafe directory/);
+    assert.throws(() => sealSnapshot(child, alias, scope), /unsafe directory/);
+    assert.throws(() => migrate(snapshot, alias), /unsafe directory/);
+  }
 });
 
 test('selection reconstruction locks on the first recorded turn, never on the last header alone', () => {

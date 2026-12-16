@@ -10,7 +10,7 @@ const shot = (page, name) => page.screenshot({ path: join(process.env.M24_ROOT, 
 const pin = createHash('sha256').update(new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
 
 test('Chrome: desktop, mobile, two users, administrator, cancellation and revocation', async t => {
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome', headless: true,
     args: ['--ignore-certificate-errors-spki-list=' + pin, '--no-proxy-server', '--disable-background-networking'] });
   t.after(() => browser.close());
   const lab = await laboratory(t);

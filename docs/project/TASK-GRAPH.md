@@ -2,6 +2,25 @@
 
 [Dispatch protocol](../../.agents/prompts/milestones/RUN.md) · [Milestone exits](ROADMAP.md). Sizes are relative, not dates. A link opens only that milestone. Future work is proposed, not authorized. Unless noted, use letter order within each packet.
 
+## Product series · milestones/m30-m39
+
+Use one matching packet and its prerequisite receipt. Each packet specifies work, review, rollback and how to tell whether it is done. No inherited lab PASS is product qualification. A blocked platform must stay visible in downstream evidence; local work cannot qualify an untested target.
+
+| Packet | Owner · size | Entry | Exit / handoff |
+|---|---|---|---|
+| [M30](../../.agents/prompts/milestones/M30.md) | Platform + authentication · L | `2c6532a9`, M29 HOLD | [Linux login verified; native Mac runs open](../verification/M30.md) |
+| [M31](../../.agents/prompts/milestones/M31.md) | Packaging + Cordis · L | M30 tooling, M23 build inputs | Reviewed package layout, stage runner and rollback artifact |
+| [M32](../../.agents/prompts/milestones/M32.md) | Identity + security · L | M31 candidate | One server principal, session lifecycle and resource decision contract |
+| [M33](../../.agents/prompts/milestones/M33.md) | API + runtime · L | M32 authority | Versioned routes, checked schemas, native adapter, denial and event semantics |
+| [M34](../../.agents/prompts/milestones/M34.md) | Client + profile · L | M31 assets, M33 API | Installed Stillroom shell, sign-in and first send through real profile |
+| [M35](../../.agents/prompts/milestones/M35.md) | Chat + storage · L | M33 events, M34 shell | Durable mappings and restart/replay contract |
+| [M36](../../.agents/prompts/milestones/M36.md) | IAM + migration · L | M32 identity, M35 storage | Policy revisions, effective access, audit and reversible migration |
+| [M37](../../.agents/prompts/milestones/M37.md) | Projects + tools · L | M35 lifecycle, M36 grants | Files, leases and independently authorized Standard |
+| [M38](../../.agents/prompts/milestones/M38.md) | Privacy + workers · L | M35–37 execution and denial paths | Ephemeral policy, cleanup proof and disabled combinations |
+| [M39](../../.agents/prompts/milestones/M39.md) | QA + release owner · L | M30–38 receipts or proven exclusions | Exact digest, gate matrix, recovery rehearsal, separate approval |
+
+## Historical series · milestones/m21-m29
+
 | Packet | Owner · size | Depends on | Checkpoints and status |
 |---|---|---|---|
 | [M21](../../.agents/prompts/milestones/M21.md) | Basalt lead + independent reviewers · M | Fork snapshot | A provenance, B feature map/threat model/ADR, C offline checks and D resume state reviewed. See [evidence and delegation](../verification/M21.md). |

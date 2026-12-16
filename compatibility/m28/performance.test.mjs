@@ -16,7 +16,7 @@ import { managedLab } from './fixtures.mjs';
 
 const list = '/conversations';
 const SAMPLES = 3;
-const CEILING = { coldHistory: 16000, workerStartup: 16000, pairedSends: 24_000, searchPage: 500, cutoff: 4000, rssMiB: 512 };
+const CEILING = { coldHistory: 8000, workerStartup: 8000, pairedSends: 12_000, searchPage: 500, cutoff: 2000, rssMiB: 512 };
 const texts = state => state.messages.map(m => m.text);
 const round = value => Math.round(value * 10) / 10;
 // Nearest-rank percentile; with three samples that is the maximum.

@@ -4,11 +4,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { zstdDecompressSync } from 'node:zlib';
 
-const root = process.env.M24_ROOT ? realpathSync(process.env.M24_ROOT) : process.env.M24_ROOT;
+const root = realpathSync(process.env.M24_ROOT);
+const work = join(root, 'work');
 const runtime = createRequire(join(root, 'runtime/package.json'));
 const { checkSessionLog } = await import(runtime.resolve('@deepseek-ai/dsh-session'));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -21,9 +22,9 @@ const row = (table, key) => {
   return table[key];
 };
 
-function directory(dir) {
-  const path = resolve(dir);
-  requireEvidence(path.startsWith(realpathSync(join(root, 'work')) + '/') && realpathSync(dir) === realpathSync(path) && lstatSync(dir).isDirectory(), 'unsafe directory');
+// Canonicalize the fixture root once (macOS /tmp), not links inside it.
+function directory(path) {
+  requireEvidence(path.startsWith(work + '/') && realpathSync(path) === path && lstatSync(path).isDirectory(), 'unsafe directory');
   return path;
 }
 
@@ -59,7 +60,7 @@ function copy(source, target, entries, auth) {
 export function sealSnapshot(source, target, { tenant, runtime, store }) {
   const entries = manifest(source);
   requireEvidence([tenant, runtime, store].every(id => typeof id === 'string' && id.length > 0), 'missing scope');
-  requireEvidence(!directory(target).startsWith(directory(source) + '/') && !readdirSync(target).length, 'unsafe snapshot target');
+  requireEvidence(!directory(target).startsWith(source + '/') && !readdirSync(target).length, 'unsafe snapshot target');
   copy(source, target, entries);
   requireEvidence(isDeepStrictEqual(entries, manifest(target)) && isDeepStrictEqual(entries, manifest(source)), 'inconsistent snapshot');
   return Object.freeze({ dir: target, tenant, runtime, store, sourceHash: digest(encode(entries)) });

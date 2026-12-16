@@ -2,6 +2,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source compatibility/worker-host.sh
 printf '%s  /lib/x86_64-linux-gnu/libatomic.so.1\n' 9bd2dc39e733d8c43d3175e5737b8c4cb14436955ebd2bc32478181aee101323 | sha256sum -c -
 root=$(mktemp -d /tmp/dsh-private-rc1.XXXXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT

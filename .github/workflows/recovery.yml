@@ -3,18 +3,32 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [milestones/m21-m29]
+    branches: [milestones/m21-m29, milestones/m30-m39]
 permissions:
   contents: read
 jobs:
   parity:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            host: Linux x86_64
+          - runner: macos-15
+            host: Darwin arm64
+          - runner: macos-15-intel
+            host: Darwin x86_64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Exercise the installed login on the native host
+        run: |
+          test "$(uname -sm)" = "${{ matrix.host }}"
+          bash acceptance/rc1-release.sh --smoke
       - name: Compare the pinned enterprise lineage
         run: node compatibility/m29/parent.mjs
       - name: Build twice, compare, install, exercise and roll back
@@ -23,7 +37,7 @@ jobs:
     needs: parity
     # Never give pull-request code the lab's Docker host. Dispatch only from
     # the reviewed branch to a protected, single-use lab with no deploy keys.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/milestones/m21-m29'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/milestones/m30-m39'
     environment: private-rehearsal
     runs-on: [self-hosted, linux, x64, dsh-rc1-disposable]
     timeout-minutes: 30

@@ -23,7 +23,7 @@ async function contrast(page, selector) {
 
 test('Chrome: reversible employee layout, accessible themes, scoped project, offline recovery and live downgrade', async t => {
   const lab = await managedLab(t);
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true,
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/bin/google-chrome', headless: true,
     args: ['--ignore-certificate-errors-spki-list=' + pin, '--no-proxy-server', '--disable-background-networking'] });
   t.after(() => browser.close());
   const errors = [];

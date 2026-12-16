@@ -84,16 +84,20 @@ test('same-tenant competing admissions respect quotas; cancellation drains and a
 
 test('rate budget does not strand active work and refreshes only at the window boundary', async t => {
   let now = Date.now();
-  const lab = await managedLab(t, { now: () => now, requestLimit: 2 });
+  // /me, first send and the live stream exhaust the window. Cancellation
+  // must remain available before the budget resets, not just afterwards.
+  const lab = await managedLab(t, { now: () => now, requestLimit: 3 });
   const actor = await signIn(lab);
   const { id } = await actor.api(list, 'POST', prompt('cancel'));
+  const feed = stream(await actor.raw(`${list}/${id}/events`));
+  await until(feed, s => s.draft === 'reply:');
   await actor.api(list, 'GET', undefined, 429);
+  await actor.api(`${list}/${id}/cancel`, 'POST', {});
+  await until(feed, s => s.status === 'aborted');
+  assert.ok((await feed.next()).done);
   now += 59_999;
   await actor.api(list, 'GET', undefined, 429);
   now++;
-  const feed = stream(await actor.raw(`${list}/${id}/events`, 'GET'));
-  await until(feed, s => s.draft === 'reply:');
-  await actor.api(`${list}/${id}/cancel`, 'POST', {});
   await terminal(actor, id, 'aborted');
 });
 

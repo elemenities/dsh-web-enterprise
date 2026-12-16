@@ -278,16 +278,50 @@ version exemption. No Harness changes, model credentials or model calls.
 
 ## Reproduce acceptance
 
-From the plugin checkout root on Linux x64, use an interactive terminal
-with Bash, `node`, `npm`, `curl`, `unzip`, network access to npm and the
-Playwright CDN, and Chromium's system libraries. No desktop, global dsh
-installation, existing profile or model credentials are needed.
+From the checkout root use Bash, a recent bootstrap Node and npm, `curl`,
+`tar`, `unzip`, `sha256sum` or `shasum`, and Chromium's system libraries.
+Setup downloads pinned tools from npm, the Playwright CDN and, on macOS,
+nodejs.org. Linux x64 and native macOS arm64/x64 have separate selections;
+see the [platform record](verification/M30.md) for actual test coverage.
+No global DSH, existing profile, Docker or model credentials are needed.
+
+### Diagnose the installed login
+
+```bash
+bash acceptance/rc1-release.sh --smoke
+```
+
+This packs the current checkout, installs it into an empty `web` profile,
+uses a synthetic account in Chromium, checks reload and revocation, then
+removes the profile. It never resets a real account or approves a release.
+A successful smoke does not test the credentials or state in your own home.
+
+For an existing installation use the exact printed loopback **`/login`**
+URL. Anonymous `/` returning 401 is expected. Do not switch between
+`localhost` and `127.0.0.1`, use a forwarded URL or change the port mid-login.
+A fresh domain requires `DSH_BOOTSTRAP_ADMIN_PASSWORD` in the launcher
+environment before first boot; changing it cannot reset an existing user.
+
+| Login result | Next check |
+|---|---|
+| Setup or install error | Check native CPU, tool availability, network and pinned inputs. Do not bypass a checksum. |
+| POST 401 | Check the intended profile, account status and original credentials. |
+| 403 | Check exact host, port, origin and that the connection is direct loopback. |
+| 429 | Wait for the login throttle; do not loop retries. |
+| 503 | Check bootstrap, storage access and required services; preserve the profile. |
+| 200, then the shell fails | Check the session response, same-origin cookie persistence, asset loading and plugin version. |
+
+Report only OS/CPU, versions, failed step and HTTP status. Never share
+passwords, cookie values, private captures, raw requests or profile data.
+
+### Attended acceptance
 
 ```bash
 bash acceptance/rc1-release.sh
 ```
 
-1. **Setup.** The command takes no arguments. It creates a private tree
+1. **Setup.** The attended command takes no arguments and requires an
+   interactive terminal. It creates a private tree
    under `/tmp` with a fresh home, caches and web profile. It installs
    Node 26.13.1, `@deepseek-ai/dsh@0.3.0-rc.1`, pnpm 11.28.5, ws 8.21.3,
    Playwright 1.56.1 and Chromium build 1194. The runtime supplies the
