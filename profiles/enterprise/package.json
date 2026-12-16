@@ -1,0 +1,10 @@
+{
+  "name": "dsh-profile-enterprise",
+  "private": true,
+  "dependencies": {},
+  "dsh": {
+    "profile": {
+      "bundles": []
+    }
+  }
+}

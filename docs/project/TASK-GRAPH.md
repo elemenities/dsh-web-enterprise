@@ -9,7 +9,7 @@ Use one matching packet and its prerequisite receipt. Each packet specifies work
 | Packet | Owner · size | Entry | Exit / handoff |
 |---|---|---|---|
 | [M30](../../.agents/prompts/milestones/M30.md) | Platform + authentication · L | `2c6532a9`, M29 HOLD | [Linux login verified; native Mac runs open](../verification/M30.md) |
-| [M31](../../.agents/prompts/milestones/M31.md) | Packaging + Cordis · L | M30 tooling, M23 build inputs | Reviewed package layout, stage runner and rollback artifact |
+| [M31](../../.agents/prompts/milestones/M31.md) | Packaging + Cordis · L | M30 tooling, M23 build inputs | [Linux package and closed profile verified; native Mac builds open](../verification/M31.md) |
 | [M32](../../.agents/prompts/milestones/M32.md) | Identity + security · L | M31 candidate | One server principal, session lifecycle and resource decision contract |
 | [M33](../../.agents/prompts/milestones/M33.md) | API + runtime · L | M32 authority | Versioned routes, checked schemas, native adapter, denial and event semantics |
 | [M34](../../.agents/prompts/milestones/M34.md) | Client + profile · L | M31 assets, M33 API | Installed Stillroom shell, sign-in and first send through real profile |

@@ -1,0 +1,10 @@
+# Over an empty profile, not the stock web carrier and browser roster.
+- insert:
+    - id: webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config:
+        host: '127.0.0.1'
+        port: 0
+
+    - id: enterprise
+      name: '@duiba/dsh-web-enterprise'

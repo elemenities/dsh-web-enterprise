@@ -29,6 +29,8 @@ jobs:
         run: |
           test "$(uname -sm)" = "${{ matrix.host }}"
           bash acceptance/rc1-release.sh --smoke
+      - name: Build and exercise the opt-in enterprise package twice
+        run: bash acceptance/product.sh build
       - name: Compare the pinned enterprise lineage
         run: node compatibility/m29/parent.mjs
       - name: Build twice, compare, install, exercise and roll back

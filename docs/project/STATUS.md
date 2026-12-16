@@ -1,6 +1,8 @@
 # Project status
 
-**M30 in progress · native Mac login evidence outstanding.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+**M31 · opt-in Linux package verified; Mac and release gates open.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+
+- [M31 checks](../verification/M31.md): `bash acceptance/product.sh build` builds, installs and boots two identical private packages. The isolated `enterprise` profile denies all HTTP requests and has no registered upgrade routes. It does not replace `web` or provide login or Stillroom. Native Mac rows not run.
 
 - [M30 checks](../verification/M30.md): installed Linux login and recovery passed. Run `bash acceptance/rc1-release.sh --smoke` from a native macOS checkout to exercise the shipped package in isolation. Apple Silicon and Intel runs are unverified; no credential changes. The worker harness requires a separate Linux x64 host.
 - [M30–M39 execution plan](TASK-GRAPH.md): move the independent UI and API into an installable Cordis profile in reviewed slices. The current product still uses the legacy UI.
@@ -18,6 +20,6 @@
 - [M29 checks and decision](../verification/M29.md): same locked rc.1 graph, two identical recovered packages and separate [synthetic recovery](../upgrades/M29-recovery.md). [Parent](../upgrades/M29-parent.md) already contained; [runtime](../upgrades/M29-runtime.md) comparison only. No new version adopted.
 - [Threat model](../architecture/THREAT-MODEL.md) · [feature map](../architecture/LEGACY-FEATURE-MAP.md) · [transition ADR](../architecture/ADR-001-fork-transition.md). No shared exposure while P0 gates are open.
 
-**Next decision:** collect both native Mac receipts and isolate any remaining login error before claiming platform support. M31 requires separate authorization. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
+**Next decision:** collect both native Mac login and product build receipts before claiming platform support. M32 identity and policy requires separate authorization. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
 
 [Roadmap](ROADMAP.md) · [Task graph](TASK-GRAPH.md) · [Dispatch one approved packet](../../.agents/prompts/milestones/RUN.md)

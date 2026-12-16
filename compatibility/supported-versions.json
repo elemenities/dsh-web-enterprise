@@ -162,6 +162,19 @@
     "privateInputSha256": "422a0ed070ccefd4e04a883b98d3029d15be5abdd020c9a64fb6e5a8c166108a",
     "cutover": "BLOCKED"
   },
+  "productBuild": {
+    "milestone": "M31",
+    "referenceCommit": "6a6b51fac5b5744a90af9bf5267ff984118d5abd",
+    "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m31.0",
+    "profile": "enterprise",
+    "runtime": "0.3.0-rc.1",
+    "verification": "bash acceptance/product.sh build",
+    "hostChecks": { "linux-x64": "PASS", "darwin-arm64": "NOT RUN", "darwin-x64": "NOT RUN" },
+    "buildLockSha256": "bbd3cdc3e608496342e81b8eb50d2b4ff4a313a0e4b55b7f3db87233a2b6e1e0",
+    "sourceSha256": "b44797df27e32e38facbc5cf70ce4706a3d0ad5577ee871c62fafcfc8e5b19cd",
+    "packedPluginIntegrity": "sha512-s1C4VjZkGr1L+L1zr45HykPVlsUEZ5ZMLFhHB4Jjy1do3y86+8qcIhAkUycHuwttMYlY5yq7RNXbMEaTMSi+9Q==",
+    "cutover": "BLOCKED"
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
@@ -177,6 +190,7 @@
     "docs/verification/M28.md",
     "docs/verification/M29.md",
     "docs/verification/M30.md",
+    "docs/verification/M31.md",
     "docs/upgrades/M29-recovery.md",
     "docs/upgrades/M29-parent.md",
     "docs/upgrades/M29-runtime.md"
