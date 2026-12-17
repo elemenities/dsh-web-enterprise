@@ -13,5 +13,5 @@
     "rootDir": ".",
     "newLine": "lf"
   },
-  "files": ["plugins/server/enterprise.ts"]
+  "files": ["plugins/server/enterprise.ts", "packages/dsh-compat/worker.ts"]
 }

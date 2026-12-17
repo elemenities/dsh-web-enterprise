@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { zstdDecompressSync } from 'node:zlib';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium } from 'playwright';
@@ -30,7 +32,7 @@ function cookie(response, name) {
   return field.split(';')[0];
 }
 
-async function browserLogin(origin, secrets) {
+async function browserLogin(origin, secrets, chat = false) {
   const key = new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' });
   const spki = createHash('sha256').update(key).digest('base64');
   const browser = await chromium.launch({ executablePath: process.env.RC1_CHROMIUM,
@@ -44,6 +46,27 @@ async function browserLogin(origin, secrets) {
     const [session] = cookies;
     assert.ok(session.name === '__Host-session' && session.secure && session.httpOnly && session.sameSite === 'Lax');
     secrets.push(session.value);
+    if (chat) {
+      const result = await page.evaluate(async () => {
+        const { csrf } = await (await fetch('/api/v1/me')).json();
+        const base = '/api/v1/conversations';
+        const send = await fetch(base, { method: 'POST', headers: { 'x-csrf': csrf, 'content-type': 'application/json' },
+          body: JSON.stringify({ key: crypto.randomUUID(), text: 'browser probe', mode: 'chat', model: 'local' }) });
+        const receipt = await send.json();
+        if (send.status !== 202 || Object.keys(receipt).sort().join() !== 'attempt,id') return false;
+        const events = await fetch(`${base}/${receipt.id}/events`, { signal: AbortSignal.timeout(15000) });
+        const frames = (await events.text()).split('\n').filter(s => s.startsWith('data: ')).map(s => JSON.parse(s.slice(6)));
+        const final = frames.at(-1);
+        return frames.every(s => Object.keys(s).sort().join() === 'attempt,cursor,draft,id,messages,status' &&
+          s.id === receipt.id && s.attempt === receipt.attempt && s.messages.every(m =>
+            Object.keys(m).sort().join() === 'id,role,text' && /^\d+$/.test(m.id)) &&
+          ['', 'reply:', 'reply:browser probe'].includes(s.draft)) &&
+          frames.some(s => s.status === 'running' && s.draft === 'reply:') && final.status === 'completed' &&
+          final.messages.map(m => m.text).join('|') === 'browser probe|reply:browser probe';
+      });
+      assert.equal(result, true, 'unexpected browser API projection');
+      console.log(`Browser ${browser.version()}: installed native Chat stream and public response fields passed`);
+    }
     const statuses = await page.evaluate(async () => {
       const api = '/api/v1/';
       const me = await fetch(api + 'me');
@@ -56,6 +79,49 @@ async function browserLogin(origin, secrets) {
     assert.equal((await page.context().cookies(origin)).length, 0);
     console.log(`Browser ${browser.version()}: OIDC, HttpOnly session, capabilities, CSRF and logout passed`);
   } finally { await browser.close(); }
+}
+
+// Only the fixture UID can read or dispose of the private native logs.
+function fixtureState(root, binding, command, writable = false) {
+  assert.match(binding, /^[a-f0-9]{64}$/);
+  return execFileSync(process.env.DSH_ENTERPRISE_DOCKER, [
+    '--host', 'unix:///var/run/docker.sock', 'run', '--rm', '--pull=never', '--network=none',
+    '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user', '41001:41001',
+    '--log-driver=none', '--cpus=1', '--memory=128m', '--pids-limit=16',
+    '--mount', `type=bind,src=${join(root, binding, 'state')},dst=/state,readonly=${!writable}`,
+    process.env.FIXTURE_IMAGE, ...command,
+  ], { env: {}, timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
+}
+
+function inspectStores(root, audit) {
+  const db = new DatabaseSync(join(root, 'catalog.sqlite'), { readOnly: true });
+  const rows = db.prepare('SELECT tenant, owner, session, id, status FROM conversations WHERE published=1').all();
+  db.close();
+  assert.equal(new Set(rows.map(row => row.tenant)).size, 2);
+  assert.equal(new Set(rows.map(row => row.session)).size, rows.length);
+  assert.equal(readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).length, rows.length,
+    'unexpected store count');
+  const auditLog = readFileSync(audit, 'utf8');
+  for (const { tenant, owner, session, id, status } of rows) {
+    assert.ok(session !== id && !auditLog.includes(session), 'native identifier exposed');
+    const store = createHash('sha256').update(JSON.stringify([tenant, owner, session])).digest('hex');
+    const files = fixtureState(root, store, ['/usr/bin/find', '/state/dsh/sessions', '-type', 'f', '-name', 'session.v4.jsonl.zstd'])
+      .toString().trim().split('\n');
+    assert.ok(files.length === 1 && files[0].endsWith(`/${session}/session.v4.jsonl.zstd`), 'incorrect tenant/owner binding');
+    if (status !== 'completed') continue;
+    const bytes = fixtureState(root, store, ['/usr/bin/cat', files[0]]);
+    const [header, ...events] = zstdDecompressSync(bytes).toString().trimEnd().split('\n').map(JSON.parse);
+    assert.equal(header.id, session);
+    assert.equal(header.agentPreset, 'chat');
+    assert.equal(header.cwd, '/state/work');
+    const permission = events.find(e => e.type === 'permission/preset');
+    assert.equal(permission.data.preset, 'read-only');
+    const requests = events.filter(e => e.type === 'request/header');
+    assert.ok(requests.length && requests.every(({ data: { header } }) =>
+      header.config.provider === 'm24' && header.config.model === 'local' && !header.tools?.length));
+    assert.ok(!events.some(e => e.type.startsWith('tool/')));
+  }
+  console.log('Native session counts, owner/store binding, Chat preset, read-only permissions and tool-free requests passed');
 }
 
 export async function exercise({ home, profile, digest }) {
@@ -257,6 +323,49 @@ export async function exercise({ home, profile, digest }) {
       await me(current);
       await check(api('capabilities', current), 200);
     });
+    if (process.env.STAGE === 'api') {
+      const { exerciseApi } = await import('./product-api.mjs');
+      const actions = ['chat.personal.create', 'chat.personal.read', 'chat.personal.send'];
+      for (const t of policy.tenants) {
+        t.enabled = actions;
+        t.roles[0].allow = actions;
+      }
+      save();
+      env.DSH_ENTERPRISE_CHAT = join(home, 'chat');
+      mkdirSync(env.DSH_ENTERPRISE_CHAT, { mode: 0o700 });
+      const model = env.DSH_ENTERPRISE_TEST_MODEL;
+      delete env.DSH_ENTERPRISE_TEST_MODEL;
+      await run(async () => {
+        const token = await sign('alice');
+        assert.deepEqual(await (await check(api('capabilities', token), 200)).json(), { actions: [] });
+        const response = await check(api('conversations', token, { origin, 'x-csrf': (await me(token)).csrf,
+          'content-type': 'application/json' }, '{}'), 503);
+        assert.deepEqual(await response.json(), { version: 1, code: 'runtime_unavailable', request: response.headers.get('x-request-id') });
+      });
+      env.DSH_ENTERPRISE_TEST_MODEL = model;
+      const store = env.DSH_ENTERPRISE_CHAT;
+      try {
+        const localSession = async () => cookie(await check(passwordLogin(), 204), 'session');
+        const registry = (id, restore) => {
+          const db = new DatabaseSync(join(store, 'catalog.sqlite'), { readOnly: true });
+          const { tenant, owner, session } = db.prepare('SELECT tenant,owner,session FROM conversations WHERE id=?').get(id);
+          db.close();
+          const binding = createHash('sha256').update(JSON.stringify([tenant, owner, session])).digest('hex');
+          const path = '/state/dsh/storages/workspace.json';
+          const held = path + '.held';
+          fixtureState(store, binding, ['/usr/bin/mv', ...(restore ? [held, path] : [path, held])], true);
+        };
+        await exerciseApi({ run, sign, me, api, save, policy, env, origin: () => origin, audit, localSession, registry });
+        await run(() => browserLogin(origin, secrets, true));
+        inspectStores(store, audit);
+      } finally {
+        for (const entry of readdirSync(store, { withFileTypes: true })) {
+          if (entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name)) {
+            fixtureState(store, entry.name, ['/usr/bin/find', '/state', '-mindepth', '1', '-delete'], true);
+          }
+        }
+      }
+    }
     const log = readFileSync(audit, 'utf8');
     for (const value of secrets) assert.ok(value && !log.includes(value) && !diagnostics.includes(value), 'sensitive output');
     const rows = log.trim().split('\n').map(line => JSON.parse(line));

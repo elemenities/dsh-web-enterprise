@@ -1,0 +1,189 @@
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { z } from 'zod'
+import { snapshot, type Operation, type Snapshot } from '../contracts/chat.js'
+
+const image = 'ubuntu@sha256:c098726dd9b9733f3e885f8de0ef375206a311b0a317eadc40d347b1115fb944'
+const endpoint = ['--host', 'unix:///var/run/docker.sock']
+const executeFile = promisify(execFile)
+const restricted = ['--rm', '--pull=never', '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
+  '--cpus=1', '--memory=768m', '--memory-swap=768m', '--pids-limit=80', '--log-driver=none', '--ulimit=core=0:0', '--user', '41001:41001']
+const atomic = '/lib/x86_64-linux-gnu/libatomic.so.1'
+const modelHash = '05f0bd64ee0e7c91dcd9c0999c06ca6dc90d4aaf91e369ec424b3a917aac6f58'
+const digest = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex')
+const mount = (source: string, target: string, mode = 'readonly') => ['--mount', `type=bind,src=${source},dst=${target},${mode}`]
+const patch = [
+  { id: 'agent-preset-registry', config: { default: 'chat' } },
+  { id: 'preset-chat', config: { id: 'chat', order: 2, plugins: [
+    { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'You are a chat assistant.', complete: true, includeRuntimeContext: false } },
+  ] } },
+  ...['hmr', 'mcp-manager', 'session-log-deepseek', 'plugin-package-inventory-deepseek', 'session-telemetry-otel', 'otel',
+    'command-feedback', 'creation-recommendations', 'plugin-recommendations', 'sdk-jsonrpc-server'].map(id => ({ id, disabled: true })),
+  { insert: ['model', 'worker'].map(id => ({ id: `enterprise-${id}`, name: `file:///opt/runtime/plugin/${id}.mjs` })) },
+]
+const frame = z.strictObject({ kind: z.enum(['opened', 'live', 'final']), view: snapshot })
+const ready = z.strictObject({ kind: z.literal('ready'), session: z.uuid() })
+
+export function privateDirectory(path: string) {
+  const stat = lstatSync(path)
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || realpathSync(path) !== path || path.includes(',')) {
+    throw new Error('unsafe storage')
+  }
+}
+
+type Job = {
+  session: string; tenant: string; owner: string; operation: Operation; signal: AbortSignal
+  check(): void; prompt?: { text: string; messageId: string }; cancel?: AbortSignal
+  opened?(view: Snapshot): void
+  publish(view: Snapshot): void
+}
+
+// Explicit opt-in for the pinned offline model only. No host PATH, cloud
+// credentials, Docker context or controller home crosses this boundary.
+export class Broker {
+  readonly #docker: string
+  readonly #modules: string
+  readonly #fixture: string
+  constructor(readonly root: string) {
+    privateDirectory(root)
+    const uid = process.getuid?.()
+    const docker = process.env.DSH_ENTERPRISE_DOCKER
+    const modules = process.env.DSH_ENTERPRISE_MODULES
+    const fixture = process.env.DSH_ENTERPRISE_TEST_MODEL
+    if (!uid || uid === 41001 || process.platform !== 'linux' || process.arch !== 'x64' || !docker || !modules || !fixture ||
+        realpathSync(modules) !== modules || modules.includes(',') || realpathSync(docker) !== docker ||
+        digest(process.execPath) !== 'd931c649850ffa7155b8ceffb400dc916ef325866e509cc52ae36e33e8fbb9a9' ||
+        digest(atomic) !== '9bd2dc39e733d8c43d3175e5737b8c4cb14436955ebd2bc32478181aee101323' ||
+        digest(fixture) !== modelHash ||
+        execFileSync(docker, [...endpoint, 'image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', image],
+          { env: {}, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() !== 'linux/amd64') {
+      throw new Error('unqualified worker host')
+    }
+    this.#docker = docker
+    this.#modules = modules
+    this.#fixture = fixture
+  }
+
+  async execute(job: Job): Promise<Snapshot> {
+    job.check()
+    const { session, tenant, owner, operation } = job
+    const binding = createHash('sha256').update(JSON.stringify([tenant, owner, session])).digest('hex')
+    const store = join(this.root, binding)
+    if (operation === 'create') mkdirSync(store, { mode: 0o700 })
+    privateDirectory(store)
+    const state = join(store, 'state')
+    if (operation === 'create') {
+      mkdirSync(state, { mode: 0o700 })
+      mkdirSync(join(state, 'work'), { mode: 0o700 })
+      mkdirSync(join(state, 'dsh/profiles'), { recursive: true, mode: 0o700 })
+      execFileSync('/usr/bin/setfacl', ['-m', 'u:41001:rwx', state, join(state, 'dsh')])
+      execFileSync('/usr/bin/setfacl', ['-m', 'u:41001:rx', join(state, 'work'), join(state, 'dsh/profiles')])
+    } else {
+      // rc.1 bootstraps a missing workspace domain from session cwd. Check
+      // before launching DSH; never let resume turn personal logs into a project.
+      if (realpathSync(state) !== state || !lstatSync(state).isDirectory()) throw new Error('unsafe state')
+      const { stdout } = await executeFile(this.#docker, [...endpoint, 'run', ...restricted, ...mount(state, '/state'),
+        image, '/usr/bin/cat', '/state/dsh/storages/workspace.json'], { env: {}, timeout: 5000, maxBuffer: 65536 })
+      const { unit, global, tables } = JSON.parse(stdout)
+      if (unit.name !== 'workspace' || unit.version !== 2 || global.initialized !== true || global.pendingMutation ||
+          !Array.isArray(global.workspaceIds) || global.workspaceIds.length || Object.keys(tables.workspaces).length) {
+        throw new Error('invalid personal registry')
+      }
+      job.check()
+    }
+    const scratch = mkdtempSync(join(this.root, 'boot-'))
+    try {
+      const code = join(scratch, 'plugin')
+      mkdirSync(code)
+      copyFileSync(fileURLToPath(new URL('./worker.mjs', import.meta.url)), join(code, 'worker.mjs'))
+      copyFileSync(this.#fixture, join(code, 'model.mjs'))
+      if (digest(join(code, 'model.mjs')) !== modelHash) throw new Error('model drift')
+      writeFileSync(join(code, 'patch.json'), JSON.stringify(patch))
+      execFileSync('/usr/bin/setfacl', ['-R', '-m', 'u:41001:rX', code])
+      const args = [
+        'run', ...restricted, '--init', '--interactive', '--workdir', '/state/work',
+        ...mount(process.execPath, '/usr/bin/node'), ...mount(atomic, '/usr/lib/x86_64-linux-gnu/libatomic.so.1'),
+        ...mount(this.#modules, '/opt/runtime/node_modules'), ...mount(code, '/opt/runtime/plugin'),
+        ...mount(state, '/state', 'readonly=false'),
+        '--tmpfs', '/state/dsh/profiles:rw,nosuid,nodev,noexec,size=16m,uid=41001,gid=41001,mode=0700',
+        '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m', '-e', 'HOME=/state', '-e', 'DSH_HOME=/state/dsh',
+        '-e', 'DSH_AGENTS_HOME=/state/agents', '-e', 'DSH_PERMISSION_MODE=read-only', '-e', 'NARB_DISABLE_NATIVE_CACHE=1',
+        '-e', 'DSH_TELEMETRY_DISABLED=1', '-e', `ENTERPRISE_SESSION=${session}`, '-e', `ENTERPRISE_OPERATION=${operation}`,
+        '-e', `M24_SESSION=${session}`, '-e', 'M26_MODE=chat', image, '/usr/bin/timeout', '-s', 'KILL', '30s',
+        '/usr/bin/node', '/opt/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '--profile', 'sdk-preset',
+        '--patch', '/opt/runtime/plugin/patch.json',
+      ]
+      return await this.#exchange(args, job)
+    } finally { rmSync(scratch, { recursive: true, force: true }) }
+  }
+
+  async #exchange(args: string[], job: Job) {
+    const child = spawn(this.#docker, [...endpoint, ...args], { env: {}, stdio: ['pipe', 'pipe', 'ignore'] })
+    const { promise: closed, resolve } = Promise.withResolvers<number | null>()
+    child.once('error', () => resolve(null))
+    child.once('close', resolve)
+    const send = (value: object) => child.stdin.write(JSON.stringify(value) + '\n')
+    const stop = () => { child.kill('SIGKILL') } // container watchdog is independent of this pipe
+    child.stdin.on('error', stop)
+    const timer = setTimeout(stop, 35_000)
+    let phase: 'ready' | 'opened' | 'live' | 'done' = 'ready'
+    const cancel = () => { if (phase === 'live') send({ kind: 'cancel' }) }
+    const revoke = () => {
+      if (phase === 'done') return
+      cancel()
+      child.stdin.end()
+    }
+    job.signal.addEventListener('abort', revoke, { once: true })
+    job.cancel?.addEventListener('abort', cancel, { once: true })
+    let result: Snapshot | undefined
+    try {
+      let pending = ''
+      child.stdout.setEncoding('utf8')
+      for await (const chunk of child.stdout) {
+        pending += chunk
+        if (pending.length > 2_000_000) throw new Error('oversized worker frame')
+        let index: number
+        while ((index = pending.indexOf('\n')) >= 0) {
+          job.check()
+          const value: unknown = JSON.parse(pending.slice(0, index))
+          pending = pending.slice(index + 1)
+          if (phase === 'ready' && ready.parse(value).session === job.session) {
+            phase = 'opened'
+            send({ kind: 'open' })
+            continue
+          }
+          const { kind, view } = frame.parse(value)
+          if (phase === 'opened' && kind === 'opened') {
+            if (job.prompt) {
+              job.opened!(view)
+              phase = 'live'
+              send({ kind: 'prompt', ...job.prompt })
+              if (job.cancel?.aborted) cancel()
+              continue
+            }
+          } else if (phase === 'live' && kind === 'live' && view.status === 'running') {
+            job.publish(view)
+            continue
+          } else if (phase !== 'live' || kind !== 'final') throw new Error('unexpected worker frame')
+          if (view.status === 'running') throw new Error('incomplete turn')
+          phase = 'done'
+          result = view
+          child.stdin.end()
+        }
+      }
+      if (await closed !== 0 || !result || pending) throw new Error('worker unavailable')
+      job.check()
+      return result
+    } finally {
+      job.signal.removeEventListener('abort', revoke)
+      job.cancel?.removeEventListener('abort', cancel)
+      child.stdin.end()
+      await closed
+      clearTimeout(timer)
+    }
+  }
+}

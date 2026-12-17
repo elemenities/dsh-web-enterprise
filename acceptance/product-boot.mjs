@@ -11,8 +11,8 @@ import { parse as parseYaml } from 'yaml';
 import { probe } from './product-probes.mjs';
 
 const PLUGIN = '@duiba/dsh-web-enterprise';
-const VERSION = '0.1.0-rc.6-m32.0';
-const MEMBERS = ['cordis.patch.yml', 'lib/index.js', 'package.json'];
+const VERSION = '0.1.0-rc.6-m33.0';
+const MEMBERS = ['cordis.patch.yml', 'lib/index.js', 'lib/worker.mjs', 'package.json'];
 const ROWS = [
   { id: 'webserver', name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 0 } },
   { id: 'enterprise', name: PLUGIN },
@@ -44,6 +44,7 @@ function verifyLayout(artifact) {
     '@deepseek-ai/cordis': '4.2.0', '@deepseek-ai/dsh-app-boot': '0.3.0-rc.1',
     '@deepseek-ai/dsh-client-connection': '0.3.0-rc.1', '@deepseek-ai/dsh-typert-protocol': '0.3.0-rc.1',
     '@deepseek-ai/dsh-cmdline': '0.3.0-rc.1', '@deepseek-ai/dsh-host-webserver': '0.3.0-rc.1',
+    '@deepseek-ai/dsh-llm': '0.3.0-rc.1', '@deepseek-ai/dsh-session': '0.3.0-rc.1',
   });
   return dir;
 }
@@ -134,7 +135,7 @@ for (const [index, artifact] of artifacts.entries()) {
   await boot(home, digest);
   assert.ok(!existsSync(resolveProfileDir('web', home)), 'boot changed default web profile');
   console.log(`artifact ${index + 1}: installed, composed, booted and restarted cleanly (sha256 ${digest})`);
-  if (index === 0 && process.env.STAGE === 'identity') {
+  if (index === 0 && process.env.STAGE !== 'build') {
     const { exercise } = await import('./product-identity.mjs');
     await exercise({ home, profile, digest });
   }

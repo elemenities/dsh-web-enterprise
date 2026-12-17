@@ -43,12 +43,12 @@ export class Authority {
     this.audit('start', 200)
   }
 
-  audit(action: string, status: number, actor?: Principal) {
+  audit(action: string, status: number, actor?: Principal, request?: string, resource?: string) {
     try {
       withFile(`${this.path}.audit`, constants.O_APPEND | constants.O_WRONLY, fd => {
         if (action === 'check') return
         const line = Buffer.from(JSON.stringify({ time: Date.now(), action, status, actor: actor?.user,
-          tenant: actor?.tenant, revision: this.#snapshot?.policy.revision }) + '\n')
+          tenant: actor?.tenant, revision: this.#snapshot?.policy.revision, request, resource }) + '\n')
         if (writeSync(fd, line) !== line.length) throw new Refusal(503)
       })
     } catch {

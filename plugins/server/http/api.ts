@@ -1,0 +1,132 @@
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
+import { z } from 'zod'
+import { ApiError, submission, type Snapshot } from '../../../packages/contracts/chat.js'
+import { Refusal } from '../auth/authority.js'
+import type { Caller, Chat } from '../conversation/chat.js'
+
+const cancel = z.strictObject({ attempt: z.uuid() })
+const readers = new Map<AbortSignal, number>()
+const invalid = () => new ApiError(400, 'invalid_request')
+const denied = () => new ApiError(403, 'denied')
+async function body<T>(req: IncomingMessage, schema: z.ZodType<T>): Promise<T> {
+  const length = Number(req.headers['content-length'])
+  if (!length || req.headers['content-type'] !== 'application/json' || req.headers['transfer-encoding']) throw invalid()
+  if (length > 24_576) throw new ApiError(413, 'too_large')
+  req.setTimeout(5000, () => req.destroy())
+  let text = ''
+  req.setEncoding('utf8')
+  for await (const chunk of req) text += chunk
+  try { return schema.parse(JSON.parse(text)) } catch { throw invalid() }
+}
+
+function presentation(id: string, turn: { view: Snapshot; attempt: string }) {
+  return { id, attempt: turn.attempt, ...turn.view }
+}
+
+// Each event replaces the current view. A reconnect never appends a replayed
+// delta. The cursor binds both the conversation and its submission attempt.
+async function stream(req: IncomingMessage, res: ServerResponse, who: Caller, id: string,
+  turn: { view: Snapshot; attempt: string }) {
+  const last = req.headers['last-event-id']
+  const prefix = `${id}:${turn.attempt}:`
+  if (last !== undefined) {
+    const match = typeof last === 'string' && last.startsWith(prefix) &&
+      /^(\d{1,4}):(\d{1,4}):(running|completed|aborted|failed)$/.exec(last.slice(prefix.length))
+    if (!match || Number(match[1]) > turn.view.cursor || Number(match[2]) > 8192) throw new ApiError(409, 'stale_cursor')
+  }
+  who.access()
+  who.audit('chat.events', 200, id)
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
+  res.flushHeaders()
+  let sent = last
+  while (!res.destroyed) {
+    try { who.access() } catch {
+      res.end('data: {"status":"denied"}\n\n')
+      return
+    }
+    const { cursor, draft, status } = turn.view
+    const key = `${prefix}${cursor}:${draft.length}:${status}`
+    if (sent !== key) {
+      const data = JSON.stringify(presentation(id, turn))
+      if (!res.write(`id: ${key}\ndata: ${data}\n\n`)) {
+        try { await once(res, 'drain', { signal: AbortSignal.timeout(1000) }) }
+        catch { res.destroy(); return }
+      }
+      sent = key
+    }
+    if (status !== 'running') { res.end(); return }
+    await delay(30)
+  }
+}
+
+export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: Chat | undefined,
+  caller: (request: string) => Caller) {
+  const request = randomUUID()
+  res.setHeader('X-Request-Id', request)
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  const json = (status: number, value: unknown) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+  let who: Caller | undefined
+  let action = 'chat.request'
+  let resource = ''
+  try {
+    who = caller(request)
+    who.access()
+    const url = req.url ?? ''
+    const list = /^\/api\/v1\/conversations(?:\?after=([a-f0-9-]{36}))?$/.exec(url)
+    const item = /^\/api\/v1\/conversations\/([a-f0-9-]{36})\/(messages|cancel|history|events)$/.exec(url)
+    if ((!list && !item) || (list?.[1] && !z.uuid().safeParse(list[1]).success) ||
+        (item && !z.uuid().safeParse(item[1]).success)) throw denied()
+    if (!chat) throw new ApiError(503, 'runtime_unavailable')
+    const id = item?.[1]
+    const method = item?.[2]
+    let result: unknown
+    let status = 200
+    if (req.method === 'GET' && list) {
+      action = 'chat.list'
+      result = chat.list(who, list[1] ?? '')
+    } else if (req.method === 'POST' && (url === '/api/v1/conversations' || method === 'messages')) {
+      action = 'chat.send'
+      const receipt = await chat.send(who, id, await body(req, submission))
+      resource = receipt.id
+      result = receipt
+      status = 202
+    } else if (id && req.method === 'POST' && method === 'cancel') {
+      action = 'chat.stop'
+      chat.cancel(who, id, (await body(req, cancel)).attempt)
+      resource = id
+      status = 204
+    } else if (id && req.method === 'GET' && (method === 'history' || method === 'events')) {
+      action = 'chat.' + method
+      const turn = await chat.read(who, id)
+      resource = id
+      if (method === 'events') {
+        const { signal } = who
+        const count = readers.get(signal) ?? 0
+        if (count >= 4 || readers.size >= 64) throw new ApiError(429, 'busy')
+        readers.set(signal, count + 1)
+        try { await stream(req, res, who, id, turn) }
+        finally {
+          const remaining = readers.get(signal)! - 1
+          if (remaining) readers.set(signal, remaining)
+          else readers.delete(signal)
+        }
+        return
+      }
+      result = presentation(id, turn)
+    } else throw denied()
+    who.access()
+    who.audit(action, status, resource)
+    if (status === 204) res.writeHead(204).end()
+    else json(status, result)
+  } catch (error) {
+    let failure = error instanceof ApiError ? error : error instanceof Refusal && error.status === 401
+      ? new ApiError(401, 'unauthenticated') : new ApiError(503, 'unavailable')
+    try { who?.audit(action, failure.status, resource) } catch { failure = new ApiError(503, 'unavailable') }
+    if (res.headersSent) res.destroy()
+    else json(failure.status, { version: 1, code: failure.code, request })
+  }
+}

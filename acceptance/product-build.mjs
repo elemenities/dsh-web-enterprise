@@ -15,6 +15,13 @@ const inputs = {
   'tsconfig.json': 'packages/build/tsconfig.json',
   'build.mjs': 'packages/build/build.mjs',
   'packages/contracts/identity.ts': 'packages/contracts/identity.ts',
+  'packages/contracts/chat.ts': 'packages/contracts/chat.ts',
+  'packages/dsh-compat/broker.ts': 'packages/dsh-compat/broker.ts',
+  'packages/dsh-compat/isolation.ts': 'packages/dsh-compat/isolation.ts',
+  'packages/dsh-compat/projection.ts': 'packages/dsh-compat/projection.ts',
+  'packages/dsh-compat/worker.ts': 'packages/dsh-compat/worker.ts',
+  'plugins/server/conversation/chat.ts': 'plugins/server/conversation/chat.ts',
+  'plugins/server/http/api.ts': 'plugins/server/http/api.ts',
   'plugins/server/enterprise.ts': 'plugins/server/enterprise.ts',
   'plugins/server/auth/providers.ts': 'plugins/server/auth/providers.ts',
   'plugins/server/auth/authority.ts': 'plugins/server/auth/authority.ts',
@@ -29,7 +36,7 @@ const inputs = {
 // Include untracked inputs in the inventory: git diff alone misses newly
 // added sources. Before a milestone commit, only the exact pinned export
 // is eligible. Never compile a directory glob or an incidental extra file.
-const paths = ['packages/build', 'packages/enterprise', 'packages/contracts', 'plugins/server', 'profiles/enterprise', 'recovery/host/auth/password.js'];
+const paths = ['packages/build', 'packages/enterprise', 'packages/contracts', 'packages/dsh-compat', 'plugins/server', 'profiles/enterprise', 'recovery/host/auth/password.js'];
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...paths],
   { cwd: repo, encoding: 'utf8' }).split('\0').filter(Boolean);
 assert.deepEqual(files.sort(), Object.values(inputs).sort(), 'unexpected product source inventory');

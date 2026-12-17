@@ -1,6 +1,8 @@
 # Project status
 
-**M32 · opt-in Linux identity verified; Mac and release gates open.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+**M33 · installed personal Chat API verified on isolated Linux; Mac and release gates open.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+
+- [M33 checks](../verification/M33.md): `bash acceptance/product.sh api` uses the same TLS listener and revocable identity for persistent personal Chat. Native worker, synthetic model, scoped SSE, cancellation and graceful restart verified. No Stillroom shell, production provider or abrupt-crash recovery yet. Linux x64 workers only.
 
 - [M32 checks](../verification/M32.md): `bash acceptance/product.sh identity` exercises the installed `enterprise` profile under direct TLS with a synthetic issuer and optional local authentication. One revocable session authority. No content routes or Stillroom yet. Without the opt-in the profile remains closed. No legacy cookies or data migrated.
 
@@ -22,6 +24,6 @@
 - [M29 checks and decision](../verification/M29.md): same locked rc.1 graph, two identical recovered packages and separate [synthetic recovery](../upgrades/M29-recovery.md). [Parent](../upgrades/M29-parent.md) already contained; [runtime](../upgrades/M29-runtime.md) comparison only. No new version adopted.
 - [Threat model](../architecture/THREAT-MODEL.md) · [feature map](../architecture/LEGACY-FEATURE-MAP.md) · [transition ADR](../architecture/ADR-001-fork-transition.md). No shared exposure while P0 gates are open.
 
-**Next decision:** collect both native Mac login, build and identity receipts before claiming platform support. M32 commit and M33 API integration require separate authorization. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
+**Next decision:** M33 commit and M34 shell integration require separate authorization. Collect both native Mac login, build and identity receipts before claiming platform support; qualify worker isolation separately. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
 
 [Roadmap](ROADMAP.md) · [Task graph](TASK-GRAPH.md) · [Dispatch one approved packet](../../.agents/prompts/milestones/RUN.md)

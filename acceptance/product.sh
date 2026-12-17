@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-if [[ ! ${1-} =~ ^(build|identity)$ || $# -gt 2 || ( $# == 2 && ( -z $2 || -e $2 || -L $2 ) ) ]]; then
-  echo 'usage: bash acceptance/product.sh {build|identity} [new-output-directory]' >&2
+if [[ ! ${1-} =~ ^(build|identity|api)$ || $# -gt 2 || ( $# == 2 && ( -z $2 || -e $2 || -L $2 ) ) ]]; then
+  echo 'usage: bash acceptance/product.sh {build|identity|api} [new-output-directory]' >&2
   exit 2
 fi
 # Only the explicit, digest-checked source export enters the compiler. Ignore
@@ -13,6 +13,12 @@ git diff --quiet HEAD -- acceptance/runtime || {
   echo 'Runtime inputs must be clean.' >&2
   exit 1
 }
+docker_cli=
+if [[ $1 == api ]]; then
+  source compatibility/worker-host.sh
+  docker_cli=$(realpath "$(type -P docker)")
+  [[ -x $docker_cli && -x /usr/bin/setfacl && $(id -u) != 0 && $(id -u) != 41001 ]]
+fi
 root=$(mktemp -d /tmp/dsh-product.XXXXXXXXXX)
 root=$(cd "$root" && pwd -P)
 trap 'rm -rf -- "$root"' EXIT
@@ -20,6 +26,7 @@ mkdir "$root"/{home,dsh,agents,config,data,cache,state,tmp,pnpm,work,runtime}
 node_dir=$(dirname "$(node -p 'process.execPath')")
 npm_dir=$(dirname "$(type -P npm)")
 env -i STAGE="$1" ROOT="$root" HOME="$root/home" DSH_HOME="$root/dsh" DSH_AGENTS_HOME="$root/agents" DSH_TELEMETRY_DISABLED=1 \
+  DSH_ENTERPRISE_DOCKER="$docker_cli" \
   XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state" XDG_CACHE_HOME="$root/cache" \
   TMPDIR="$root/tmp" npm_config_cache="$root/cache/npm" PNPM_HOME="$root/pnpm" PATH="$npm_dir:$node_dir:/usr/bin:/bin:/usr/sbin" \
   CLI="$root/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" bash -euo pipefail <<'BUILD'
@@ -31,7 +38,16 @@ node "$repo/acceptance/product-build.mjs"
 diff -qr a/package b/package
 cmp a/*.tgz b/*.tgz
 cp "$repo"/acceptance/product-{boot,probes}.mjs .
-if [[ $STAGE == identity ]]; then
+if [[ $STAGE == api ]]; then
+  cp "$repo"/acceptance/product-{api,projection.test}.mjs "$repo/compatibility/m24/fixture.mjs" .
+  export DSH_ENTERPRISE_MODULES="$ROOT/runtime/node_modules" DSH_ENTERPRISE_TEST_MODEL="$ROOT/runtime/fixture.mjs"
+  chmod -R a+rX "$DSH_ENTERPRISE_MODULES" "$ROOT/node/node_modules/node-linux-x64/bin/node"
+  FIXTURE_IMAGE=$(node -p "require('$repo/compatibility/supported-versions.json').privateExecutionExperiment.image")
+  [[ $FIXTURE_IMAGE =~ ^ubuntu@sha256:[a-f0-9]{64}$ ]]
+  export FIXTURE_IMAGE
+  node --test product-projection.test.mjs
+fi
+if [[ $STAGE != build ]]; then
   cp "$repo"/acceptance/product-{identity,policy.test}.mjs "$repo/compatibility/m25/issuer.mjs" .
   node --test product-policy.test.mjs
   install_chromium

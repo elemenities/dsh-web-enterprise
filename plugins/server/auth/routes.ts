@@ -8,14 +8,22 @@ import type { Availability, Identity } from '../../../packages/contracts/identit
 import { capabilities } from '../rbac/policy.js'
 import { Authority, opaque, Refusal } from './authority.js'
 import { LocalLogin, oidc } from './providers.js'
+import { ApiError } from '../../../packages/contracts/chat.js'
+import { Broker } from '../../../packages/dsh-compat/broker.js'
+import { Chat, available as chatAvailable } from '../conversation/chat.js'
+import { dispatch } from '../http/api.js'
 
 const routes = [
   ['GET', 'login', 'anonymous'], ['GET', 'callback', 'anonymous'], ['POST', 'local', 'anonymous'],
   ['GET', 'me', 'required'], ['GET', 'capabilities', 'required'], ['POST', 'logout', 'required'],
 ] as const
 const prefix = '/api/v1/'
-// No model, worker, project, administration or retention service is installed yet.
-const available: Availability = { native: new Set(), environment: new Set(), temporary: false }
+const disabled: Availability = { native: new Set(), environment: new Set(), temporary: false }
+function csrf(req: IncomingMessage, expected: string) {
+  const raw = req.headers['x-csrf']
+  const proof = Buffer.from(typeof raw === 'string' ? raw : '')
+  return proof.length === expected.length && timingSafeEqual(proof, Buffer.from(expected))
+}
 const field = (name: string, value: string, age: number) =>
   `__Host-${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${age}`
 function cookie(header: string | undefined, name: string) {
@@ -45,6 +53,31 @@ export function mount(ctx: Context, path: string) {
   const secret = process.env.DSH_ENTERPRISE_OIDC_SECRET
   if (initial.oidc && !secret) throw new Refusal(503)
   const client = initial.oidc && secret ? oidc(initial.oidc, origin, secret) : undefined
+  const root = process.env.DSH_ENTERPRISE_CHAT
+  let chat: Chat | undefined
+  if (root !== undefined) {
+    try { chat = new Chat(new Broker(root)) }
+    catch { ctx.logger.warn('enterprise: personal Chat unavailable') }
+    ctx.effect(() => () => chat?.close(), 'enterprise: native Chat')
+    ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/v1', auth: 'required',
+      handler: (req, res, peer) => dispatch(req, res, chat, request => {
+        if (!peer || peer.principal.kind !== 'enterprise') throw new Refusal(401)
+        const actor = peer.principal
+        const token = cookie(req.headers.cookie, 'session')
+        return {
+          signal: peer.signal,
+          audit: (action, status, id) => authority.audit(action, status, actor, request, id || undefined),
+          access() {
+            const session = authority.session(token)
+            if (session.peer !== peer) throw new Refusal(401)
+            if (req.method !== 'GET' && (req.headers.origin !== origin || !csrf(req, session.csrf))) throw new ApiError(403, 'denied')
+            return session.access
+          },
+        }
+      }),
+    }), 'enterprise: authenticated API')
+  }
+  const available = chat ? chatAvailable : disabled
   ctx.effect(() => {
     const timer = setInterval(() => authority.sweep(), 250)
     return () => { clearInterval(timer); authority.close() }
@@ -82,9 +115,7 @@ export function mount(ctx: Context, path: string) {
         const session = authority.session(previous)
         if (!actor || !peer || session.peer !== peer) throw new Refusal(401)
         if (name === 'logout') {
-          const raw = req.headers['x-csrf']
-          const proof = Buffer.from(typeof raw === 'string' ? raw : '')
-          if (proof.length !== session.csrf.length || !timingSafeEqual(proof, Buffer.from(session.csrf))) throw new Refusal(403)
+          if (!csrf(req, session.csrf)) throw new Refusal(403)
           authority.revoke(previous)
           authority.audit(name, 204, actor)
           res.writeHead(204, { 'Set-Cookie': field('session', '', 0) }).end()
