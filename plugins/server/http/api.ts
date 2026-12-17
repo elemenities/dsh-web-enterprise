@@ -5,6 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { ApiError, submission, type Snapshot } from '../../../packages/contracts/chat.js'
 import { Refusal } from '../auth/authority.js'
+import { confirmation, preferences, proposal } from '../../../packages/contracts/admin.js'
+import type { Administration } from '../rbac/admin.js'
 import type { Caller, Chat } from '../conversation/chat.js'
 
 const cancel = z.strictObject({ attempt: z.uuid() })
@@ -16,10 +18,10 @@ const remove = z.strictObject({ confirm: z.uuid() })
 const readers = new Map<AbortSignal, number>()
 const invalid = () => new ApiError(400, 'invalid_request')
 const denied = () => new ApiError(403, 'denied')
-async function body<T>(req: IncomingMessage, schema: z.ZodType<T>): Promise<T> {
+async function body<T>(req: IncomingMessage, schema: z.ZodType<T>, limit = 24_576): Promise<T> {
   const length = Number(req.headers['content-length'])
   if (!length || req.headers['content-type'] !== 'application/json' || req.headers['transfer-encoding']) throw invalid()
-  if (length > 24_576) throw new ApiError(413, 'too_large')
+  if (length > limit) throw new ApiError(413, 'too_large')
   req.setTimeout(5000, () => req.destroy())
   let text = ''
   req.setEncoding('utf8')
@@ -68,7 +70,7 @@ async function stream(req: IncomingMessage, res: ServerResponse, who: Caller, id
 }
 
 export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: Chat | undefined,
-  caller: (request: string) => Caller) {
+  admin: Administration | undefined, caller: (request: string) => Caller) {
   const request = randomUUID()
   res.setHeader('X-Request-Id', request)
   res.setHeader('Cache-Control', 'private, no-store')
@@ -81,6 +83,43 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: 
     who = caller(request)
     who.access()
     const url = req.url ?? ''
+    if (admin && (url.startsWith('/api/v1/admin/') || url === '/api/v1/preferences')) {
+      action = 'admin.request'
+      let value: unknown
+      switch (`${req.method} ${url}`) {
+        case 'GET /api/v1/admin/policy':
+          action = 'admin.policy'
+          value = admin.view(who)
+          break
+        case 'GET /api/v1/admin/audit':
+          action = 'admin.audit'
+          value = admin.audit(who)
+          break
+        case 'POST /api/v1/admin/preview':
+          action = 'admin.preview'
+          value = admin.preview(who, await body(req, proposal, 1024 * 1024))
+          break
+        case 'POST /api/v1/admin/apply':
+          action = 'admin.apply'
+          admin.apply(who, await body(req, confirmation))
+          // A successful commit has already invalidated this Peer.
+          res.writeHead(204).end()
+          return
+        case 'GET /api/v1/preferences':
+          action = 'preferences.read'
+          value = admin.settings(who)
+          break
+        case 'POST /api/v1/preferences':
+          action = 'preferences.update'
+          value = admin.settings(who, await body(req, preferences))
+          break
+        default: throw denied()
+      }
+      who.access()
+      who.audit(action, 200, '')
+      json(200, value)
+      return
+    }
     const list = /^\/api\/v1\/conversations(?:\?after=([a-f0-9-]{36}))?$/.exec(url)
     const item = /^\/api\/v1\/conversations\/([a-f0-9-]{36})\/(messages|cancel|history|events|rename|archive|delete)$/.exec(url)
     const searching = req.method === 'POST' && url === '/api/v1/conversations/search'

@@ -1,6 +1,8 @@
 # Project status
 
-**M35 · personal Chat history and crash recovery verified on isolated Linux; Mac and release gates open.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+**M36 · scoped administration and stopped-copy migration verified on isolated Linux; Mac and release gates open.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+
+- [M36 checks](../verification/M36.md): `bash acceptance/product.sh admin` exercises per-tenant grants, preview, confirmation, revocation, audit, preferences and restart after rollback. Synthetic offline migration preserves history and maps access without serving imported conversations. One local policy writer only.
 
 - [M35 checks](../verification/M35.md): `bash acceptance/product.sh chat` exercises scoped title search, rename, archive, restore, logical deletion, browser rejoin, worker and controller loss, missing catalog and installed M34 rollback. Native records are retained. One controller, Linux x64, synthetic model only.
 
@@ -27,6 +29,6 @@
 - [M29 checks and decision](../verification/M29.md): same locked rc.1 graph, two identical recovered packages and separate [synthetic recovery](../upgrades/M29-recovery.md). [Parent](../upgrades/M29-parent.md) already contained; [runtime](../upgrades/M29-runtime.md) comparison only. No new version adopted.
 - [Threat model](../architecture/THREAT-MODEL.md) · [feature map](../architecture/LEGACY-FEATURE-MAP.md) · [transition ADR](../architecture/ADR-001-fork-transition.md). No shared exposure while P0 gates are open.
 
-**Next decision:** M35 commit and M36 scoped administration and offline migration require separate authorization. Collect both native Mac login, build and identity receipts before claiming platform support; qualify worker isolation separately. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
+**Next decision:** M36 commit and M37 managed Projects and Standard require separate authorization. Collect both native Mac login, build and identity receipts before claiming platform support; qualify worker isolation separately. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
 
 [Roadmap](ROADMAP.md) · [Task graph](TASK-GRAPH.md) · [Dispatch one approved packet](../../.agents/prompts/milestones/RUN.md)

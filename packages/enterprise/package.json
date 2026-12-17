@@ -1,6 +1,6 @@
 {
   "name": "@duiba/dsh-web-enterprise",
-  "version": "0.1.0-rc.6-m35.0",
+  "version": "0.1.0-rc.6-m36.0",
   "description": "DSH Web Enterprise candidate: an opt-in enterprise profile bundle for the pinned dsh v0.3.0-rc.1 runtime",
   "private": true,
   "type": "module",
@@ -15,6 +15,7 @@
     "cordis.patch.yml",
     "lib/index.js",
     "lib/worker.mjs",
+    "lib/offline.mjs",
     "lib/index.html",
     "lib/stillroom.js",
     "lib/stillroom.css"

@@ -11,8 +11,8 @@ import { parse as parseYaml } from 'yaml';
 import { probe } from './product-probes.mjs';
 
 const PLUGIN = '@duiba/dsh-web-enterprise';
-const VERSION = '0.1.0-rc.6-m35.0';
-const MEMBERS = ['cordis.patch.yml', 'lib/index.html', 'lib/index.js', 'lib/stillroom.css', 'lib/stillroom.js',
+const VERSION = '0.1.0-rc.6-m36.0';
+const MEMBERS = ['cordis.patch.yml', 'lib/index.html', 'lib/index.js', 'lib/offline.mjs', 'lib/stillroom.css', 'lib/stillroom.js',
   'lib/worker.mjs', 'package.json'];
 const ROWS = [
   { id: 'webserver', name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 0 } },
@@ -50,10 +50,10 @@ function verifyLayout(artifact) {
   return dir;
 }
 
-function checkInstalled(profile, dir) {
+function checkInstalled(profile, dir, members = MEMBERS) {
   const modules = join(profile, 'node_modules');
   const installed = join(modules, PLUGIN);
-  for (const file of MEMBERS) {
+  for (const file of members) {
     const path = join(installed, file);
     assert.equal(realpathSync(path), path, `linked file: ${file}`);
     assert.ok(readFileSync(path).equals(readFileSync(join(dir, file))), `installed bytes differ: ${file}`);
@@ -139,7 +139,7 @@ for (const [index, artifact] of artifacts.entries()) {
   if (index === 0 && process.env.STAGE !== 'build') {
     const { exercise } = await import('./product-identity.mjs');
     let rollback;
-    if (process.env.STAGE === 'chat') {
+    if (['chat', 'admin'].includes(process.env.STAGE)) {
       const previous = mkdtempSync(join(root, 'work/prior-'));
       const oldProfile = resolveProfileDir('enterprise', previous);
       initProfile(oldProfile, []);
@@ -148,7 +148,8 @@ for (const [index, artifact] of artifacts.entries()) {
       execFileSync(process.execPath, [cli, 'plugin', '--profile', 'enterprise', 'add', `file:${archive}`], {
         cwd: previous, env: { ...process.env, DSH_HOME: previous }, stdio: 'pipe', timeout: 180_000,
       });
-      rollback = { home: previous, profile: oldProfile, digest: checkInstalled(oldProfile, resolve('m34/package')) };
+      rollback = { home: previous, profile: oldProfile, digest: checkInstalled(oldProfile, resolve('m34/package'),
+        MEMBERS.filter(file => file !== 'lib/offline.mjs')) };
     }
     await exercise({ home, profile, digest, rollback });
   }

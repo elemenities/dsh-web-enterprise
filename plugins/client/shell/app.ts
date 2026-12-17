@@ -1,4 +1,5 @@
 import { mountChat, type Session } from './chat.js'
+import { mountAdmin } from './admin.js'
 
 const get = (id: string) => document.getElementById(id)!
 const root = '/api/v1/'
@@ -94,6 +95,9 @@ function mount(session: Session) {
     slot.hidden = !contribution.requires.every(action => actions.has(action))
     if (!slot.hidden) contribution.mount(session)
   }
+  const controls = get('controls')
+  controls.hidden = !['role.manage', 'audit.read', 'settings.personal'].some(action => actions.has(action))
+  if (!controls.hidden) mountAdmin(session)
   sidebar.hidden = menu.hidden = get('chat').hidden
   get('denied').hidden = !sidebar.hidden
 }

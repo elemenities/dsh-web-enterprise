@@ -6,6 +6,7 @@ import type { WebAdmission } from '@deepseek-ai/dsh-host-webserver'
 import { z } from 'zod'
 import type { Availability, Identity } from '../../../packages/contracts/identity.js'
 import { capabilities } from '../rbac/policy.js'
+import { Administration } from '../rbac/admin.js'
 import { Authority, opaque, Refusal } from './authority.js'
 import { LocalLogin, oidc } from './providers.js'
 import { ApiError } from '../../../packages/contracts/chat.js'
@@ -63,9 +64,12 @@ export function mount(ctx: Context, path: string) {
     catch { ctx.logger.warn('enterprise: personal Chat unavailable') }
     ctx.effect(() => () => chat?.close(), 'enterprise: native Chat')
   }
-  if (root !== undefined || shell) {
+  const content = chat ? chatAvailable : disabled
+  const admin = process.env.DSH_ENTERPRISE_ADMIN === '1' ? new Administration(authority, path, content) : undefined
+  if (admin) ctx.effect(() => () => admin.close(), 'enterprise: policy writer')
+  if (root !== undefined || shell || admin) {
     ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/v1', auth: 'required',
-      handler: (req, res, peer) => dispatch(req, res, chat, request => {
+      handler: (req, res, peer) => dispatch(req, res, chat, admin, request => {
         if (!peer || peer.principal.kind !== 'enterprise') throw new Refusal(401)
         const actor = peer.principal
         const token = cookie(req.headers.cookie, 'session')
@@ -82,7 +86,7 @@ export function mount(ctx: Context, path: string) {
       }),
     }), 'enterprise: authenticated API')
   }
-  const available = chat ? chatAvailable : disabled
+  const available = admin?.available ?? content
   ctx.effect(() => {
     const timer = setInterval(() => authority.sweep(), 250)
     return () => { clearInterval(timer); authority.close() }

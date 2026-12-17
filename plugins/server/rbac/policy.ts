@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Access, Availability, Identity, Permission, Policy, Resource } from '../../../packages/contracts/identity.js'
 
-function userKey(issuer: string, subject: string): string {
+export function userKey(issuer: string, subject: string): string {
   return createHash('sha256').update(JSON.stringify([issuer, subject])).digest('base64url')
 }
 
@@ -60,6 +60,7 @@ export function permits(access: Access, action: string, resource: Resource, avai
     case 'chat.personal.update':
     case 'chat.personal.delete':
     case 'chat.search':
+    case 'settings.personal':
     case 'agent.personal.run':
       return resource.scope === 'personal' && resource.owner === access.principal.user && resource.retention === 'persistent'
     default:

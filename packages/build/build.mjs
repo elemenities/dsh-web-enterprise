@@ -1,7 +1,7 @@
 // Runs in the clean source export staged by acceptance/product.sh, beside
 // the locked runtime. Host peer types come from that installation, not lib/.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, renameSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 
@@ -23,5 +23,7 @@ await build({
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
 });
 copyFileSync('plugins/client/shell/index.html', join(output, 'lib/index.html'));
-copyFileSync('plugins/client/shell/style.css', join(output, 'lib/stillroom.css'));
+writeFileSync(join(output, 'lib/stillroom.css'), ['style.css', 'admin.css']
+  .map(file => readFileSync(join('plugins/client/shell', file), 'utf8')).join('\n'));
+copyFileSync('packages/migration/offline.mjs', join(output, 'lib/offline.mjs'));
 for (const file of ['package.json', 'cordis.patch.yml']) copyFileSync(join('enterprise', file), join(output, file));

@@ -129,7 +129,7 @@ export class LocalLogin {
   #find(policy: Policy, username: string) {
     for (const tenant of policy.tenants) {
       for (const account of tenant.accounts) {
-        if (account.issuer === 'local' && account.subject === username) return account
+        if (account.issuer === 'local' && (account.username ?? account.subject) === username) return account
       }
     }
     return undefined

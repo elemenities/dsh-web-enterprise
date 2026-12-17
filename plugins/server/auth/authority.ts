@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readFileSync, writeSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { Peer } from '@deepseek-ai/dsh-client-connection'
@@ -20,13 +20,13 @@ type Pending = { transaction: Transaction; expires: number }
 
 // Operator-owned inputs. Never create an absent store, follow a final link,
 // open a device or wait on a pipe. Deploy into a private parent directory.
-function withFile<T>(path: string, flags: number, use: (fd: number) => T): T {
+function withFile<T>(path: string, flags: number, use: (fd: number) => T, limit = 1024 * 1024): T {
   if (!isAbsolute(path)) throw new Refusal(503)
   const fd = openSync(path, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || stat.mode & 0o077 ||
-        (flags === constants.O_RDONLY && stat.size > 1024 * 1024)) throw new Refusal(503)
+        (flags === constants.O_RDONLY && stat.size > limit)) throw new Refusal(503)
     return use(fd)
   } finally { closeSync(fd) }
 }
@@ -55,6 +55,43 @@ export class Authority {
       this.#invalidate()
       throw new Refusal(503)
     }
+  }
+
+  // Only the current tenant's administration decisions. Never project
+  // resource identifiers, subjects, login activity or conversation counts.
+  changes(tenant: string) {
+    return withFile(`${this.path}.audit`, constants.O_RDONLY, fd => {
+      const size = fstatSync(fd).size
+      // Include the preceding byte to retain a complete first record when
+      // the bounded window starts exactly on a line boundary.
+      const limit = 128 * 1024
+      const tail = Buffer.alloc(Math.min(size, limit + 1))
+      if (readSync(fd, tail, 0, tail.length, size - tail.length) !== tail.length || tail.at(-1) !== 10) throw new Refusal(503)
+      const start = size > limit ? tail.indexOf(10) + 1 : 0
+      const lines = tail.toString('utf8', start).split('\n')
+      lines.pop()
+      return lines.map(line => JSON.parse(line)).filter(e => e.tenant === tenant && e.action.startsWith('admin.'))
+        .slice(-100).reverse().map(({ time, action, status, revision }) => ({ time, action, status, revision }))
+    }, Infinity)
+  }
+
+  // Single local writer under the administration lease. External policy
+  // provisioning must be stopped during writes. Never replace a changed file.
+  replace(base: Policy, candidate: Policy, preferencesOnly: boolean) {
+    const policy = policySchema.parse(candidate)
+    const bytes = Buffer.from(JSON.stringify(policy))
+    if (bytes.length > 1024 * 1024) throw new Refusal(400)
+    const temp = `${this.path}.${opaque()}`
+    writeFileSync(temp, bytes, { mode: 0o600, flag: 'wx', flush: true })
+    try {
+      if (base !== this.current()) throw new Refusal(401)
+      renameSync(temp, this.path)
+    } catch (error) {
+      unlinkSync(temp)
+      throw error
+    }
+    if (!preferencesOnly) this.#invalidate()
+    this.#snapshot = { policy, bytes }
   }
 
   current(): Policy {

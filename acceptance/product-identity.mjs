@@ -205,6 +205,7 @@ function inspectStores(root, audit) {
   assert.equal(readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).length, rows.length,
     'unexpected store count');
   const auditLog = readFileSync(audit, 'utf8');
+  let sample;
   for (const { tenant, owner, session, id, status } of rows) {
     assert.ok(session !== id && !auditLog.includes(session), 'native identifier exposed');
     const store = createHash('sha256').update(JSON.stringify([tenant, owner, session])).digest('hex');
@@ -216,6 +217,7 @@ function inspectStores(root, audit) {
     const [header, ...events] = zstdDecompressSync(bytes).toString().trimEnd().split('\n').map(JSON.parse);
     assert.equal(header.id, session);
     assert.equal(header.agentPreset, 'chat');
+    if (events.filter(e => e.type === 'turn/start').length === 1) sample ??= bytes;
     assert.equal(header.cwd, '/state/work');
     const permission = events.find(e => e.type === 'permission/preset');
     assert.equal(permission.data.preset, 'read-only');
@@ -225,6 +227,7 @@ function inspectStores(root, audit) {
     assert.ok(!events.some(e => e.type.startsWith('tool/')));
   }
   console.log('Native session counts, owner/store binding, Chat preset, read-only permissions and tool-free requests passed');
+  return sample;
 }
 
 export async function exercise({ home, profile, digest, rollback }) {
@@ -244,7 +247,8 @@ export async function exercise({ home, profile, digest, rollback }) {
     config: { host: '127.0.0.1', port: 0, tls: { certFile, keyFile } } }]));
   refuse('identity unavailable');
   let origin;
-  const provider = await startIssuer({ origin: () => origin, secret, tls, employees: ['unassigned'] });
+  const provider = await startIssuer({ origin: () => origin, secret, tls, employees: ['unassigned', 'auditor'],
+    operators: ['auditor'] });
   const { issuer } = provider;
   const user = (subject, groups = ['employees']) => ({ issuer, subject, name: subject, groups, adminApproved: false, disabled: false });
   const alice = user('alice');
@@ -434,7 +438,7 @@ export async function exercise({ home, profile, digest, rollback }) {
     env.DSH_ENTERPRISE_SHELL = '1';
     await run(() => shellLogin(origin, password));
     delete env.DSH_ENTERPRISE_SHELL;
-    if (['api', 'shell', 'chat'].includes(process.env.STAGE)) {
+    if (['api', 'shell', 'chat', 'admin'].includes(process.env.STAGE)) {
       const { exerciseApi } = await import('./product-api.mjs');
       const actions = ['chat.personal.create', 'chat.personal.read', 'chat.personal.send'];
       for (const t of policy.tenants) {
@@ -468,7 +472,7 @@ export async function exercise({ home, profile, digest, rollback }) {
         };
         await exerciseApi({ run, sign, me, api, save, policy, env, origin: () => origin, audit, localSession, registry });
         await run(() => browserLogin(origin, secrets, true));
-        if (['shell', 'chat'].includes(process.env.STAGE)) {
+        if (['shell', 'chat', 'admin'].includes(process.env.STAGE)) {
           const { exerciseShell } = await import('./product-shell.mjs');
           env.DSH_ENTERPRISE_SHELL = '1';
           await run(async () => exerciseShell({ origin, browser: await launchBrowser(), store, password }));
@@ -482,7 +486,7 @@ export async function exercise({ home, profile, digest, rollback }) {
             console.log('Shell disabled: assets refused and authenticated M33 catalog retained');
           });
         }
-        if (process.env.STAGE === 'chat') {
+        if (['chat', 'admin'].includes(process.env.STAGE)) {
           const { exerciseHistory } = await import('./product-history.mjs');
           const { exerciseReconnect } = await import('./product-reconnect.mjs');
           const { exerciseRecovery } = await import('./product-recovery.mjs');
@@ -501,7 +505,35 @@ export async function exercise({ home, profile, digest, rollback }) {
             await exerciseRecovery({ ...context, browser, store, rollback, fixtureState, revertPolicy: () => grant(actions) });
           } finally { await browser.close(); }
         }
-        inspectStores(store, audit);
+        if (process.env.STAGE === 'admin') {
+          const { exerciseAdmin } = await import('./product-admin.mjs');
+          env.DSH_ENTERPRISE_ADMIN = '1';
+          const browser = await launchBrowser();
+          try {
+            await exerciseAdmin({ run, sign, me, api, origin: () => origin, policy, save, path, user, browser, password });
+          } finally { await browser.close(); }
+        }
+        const sample = inspectStores(store, audit);
+        if (process.env.STAGE === 'admin') {
+          const { exerciseMigration } = await import('./product-migration.mjs');
+          const offline = join(profile, 'node_modules/@duiba/dsh-web-enterprise/lib/offline.mjs');
+          delete env.DSH_ENTERPRISE_ADMIN;
+          delete env.DSH_ENTERPRISE_CHAT;
+          delete env.DSH_ENTERPRISE_SHELL;
+          await exerciseMigration({ offline, sample, password, passwordHash, authenticate: async (policyPath, bearer, subject) => {
+            // Run only a copy: even the audit file must stay outside the sealed generation.
+            writeFileSync(path, readFileSync(policyPath));
+            await run(async () => {
+              for (const prefix of ['dsh_session=', '__Host-session=']) await check(api('me', prefix + bearer), 401);
+              const login = async username => api('local', '', { origin, 'x-login': 'local',
+                'content-type': 'application/json' }, JSON.stringify({ username, password }));
+              const alice = cookie(await check(login('alice'), 204), 'session');
+              assert.equal((await me(alice)).user, createHash('sha256').update(JSON.stringify(['local', subject])).digest('base64url'));
+              for (const name of ['disabled', 'bob']) await check(login(name), 401);
+              assert.deepEqual(await (await check(api('capabilities', alice), 200)).json(), { actions: [] });
+            });
+          } });
+        }
       } finally {
         for (const entry of readdirSync(store, { withFileTypes: true })) {
           if (entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name)) {

@@ -15,6 +15,11 @@ const inputs = {
   'build.mjs': 'packages/build/build.mjs',
   'packages/contracts/identity.ts': 'packages/contracts/identity.ts',
   'packages/contracts/chat.ts': 'packages/contracts/chat.ts',
+  'packages/contracts/admin.ts': 'packages/contracts/admin.ts',
+  'packages/migration/offline.mjs': 'packages/migration/offline.mjs',
+  'plugins/server/rbac/admin.ts': 'plugins/server/rbac/admin.ts',
+  'plugins/client/shell/admin.ts': 'plugins/client/shell/admin.ts',
+  'plugins/client/shell/admin.css': 'plugins/client/shell/admin.css',
   'packages/dsh-compat/broker.ts': 'packages/dsh-compat/broker.ts',
   'packages/dsh-compat/isolation.ts': 'packages/dsh-compat/isolation.ts',
   'packages/dsh-compat/projection.ts': 'packages/dsh-compat/projection.ts',
@@ -42,7 +47,7 @@ const inputs = {
 // Include untracked inputs in the inventory: git diff alone misses newly
 // added sources. Before a milestone commit, only the exact pinned export
 // is eligible. Never compile a directory glob or an incidental extra file.
-const paths = ['packages/build', 'packages/enterprise', 'packages/contracts', 'packages/dsh-compat',
+const paths = ['packages/build', 'packages/enterprise', 'packages/contracts', 'packages/dsh-compat', 'packages/migration',
   'plugins/server', 'plugins/client', 'profiles/enterprise', 'recovery/host/auth/password.js'];
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...paths],
   { cwd: repo, encoding: 'utf8' }).split('\0').filter(Boolean);
@@ -59,11 +64,12 @@ function verify(source, inventory, pins) {
 }
 
 const builds = ['a', 'b'];
-if (process.env.STAGE === 'chat') builds.push('m34');
+if (['chat', 'admin'].includes(process.env.STAGE)) builds.push('m34');
 for (const id of builds) {
   const prior = id === 'm34';
   const pins = prior ? versions.shellProfile : versions.productBuild;
-  const inventory = Object.keys(inputs).filter(file => !prior || file !== 'plugins/server/conversation/history.ts');
+  const inventory = Object.keys(inputs).filter(file => !prior ||
+    !/\/(history\.ts|admin\.ts|admin\.css|offline\.mjs)$/.test(file));
   const dir = join(runtime, id);
   const cwd = join(dir, 'source');
   const output = join(dir, 'package');
@@ -73,7 +79,7 @@ for (const id of builds) {
     const path = inputs[target];
     const src = join(repo, path);
     assert.equal(realpathSync(src), src, `linked source: ${path}`);
-    const bytes = prior ? execFileSync('git', ['show', `${versions.productBuild.referenceCommit}:${path}`], { cwd: repo })
+    const bytes = prior ? execFileSync('git', ['show', `${versions.chatProfile.referenceCommit}:${path}`], { cwd: repo })
       : readFileSync(src);
     mkdirSync(dirname(join(cwd, target)), { recursive: true });
     writeFileSync(join(cwd, target), bytes, { flag: 'wx' });
