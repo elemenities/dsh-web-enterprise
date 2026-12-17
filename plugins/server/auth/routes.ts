@@ -12,6 +12,7 @@ import { ApiError } from '../../../packages/contracts/chat.js'
 import { Broker } from '../../../packages/dsh-compat/broker.js'
 import { Chat, available as chatAvailable } from '../conversation/chat.js'
 import { dispatch } from '../http/api.js'
+import { loginFailure, mountShell } from '../http/shell.js'
 
 const routes = [
   ['GET', 'login', 'anonymous'], ['GET', 'callback', 'anonymous'], ['POST', 'local', 'anonymous'],
@@ -53,12 +54,16 @@ export function mount(ctx: Context, path: string) {
   const secret = process.env.DSH_ENTERPRISE_OIDC_SECRET
   if (initial.oidc && !secret) throw new Refusal(503)
   const client = initial.oidc && secret ? oidc(initial.oidc, origin, secret) : undefined
+  const shell = process.env.DSH_ENTERPRISE_SHELL === '1'
+  if (shell) mountShell(ctx, authority)
   const root = process.env.DSH_ENTERPRISE_CHAT
   let chat: Chat | undefined
   if (root !== undefined) {
     try { chat = new Chat(new Broker(root)) }
     catch { ctx.logger.warn('enterprise: personal Chat unavailable') }
     ctx.effect(() => () => chat?.close(), 'enterprise: native Chat')
+  }
+  if (root !== undefined || shell) {
     ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/v1', auth: 'required',
       handler: (req, res, peer) => dispatch(req, res, chat, request => {
         if (!peer || peer.principal.kind !== 'enterprise') throw new Refusal(401)
@@ -179,7 +184,9 @@ export function mount(ctx: Context, path: string) {
       let status = error instanceof Refusal ? error.status : 503
       try { authority.audit(name, status, actor) } catch { status = 503 }
       if (res.headersSent) res.destroy()
-      else res.writeHead(status).end()
+      else if (shell && (name === 'callback' || name === 'login') && req.headers.accept?.includes('text/html')) {
+        loginFailure(res, status)
+      } else res.writeHead(status).end()
     }
   }
   for (const route of routes) {

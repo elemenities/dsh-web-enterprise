@@ -188,7 +188,7 @@
     "packedPluginIntegrity": "sha512-2KWmZ26/DU8JZJ5uC4DlO/fLtdaxsBcW9Kyc1P6KeD+H1OxPRRb9bT6t5qXzRPZW5CItm/GemarmkZO7g0oC9w==",
     "cutover": "BLOCKED"
   },
-  "productBuild": {
+  "apiProfile": {
     "milestone": "M33",
     "referenceCommit": "0188fcfe8c52a76ceb0a8b17170e522b9defb12e",
     "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m33.0",
@@ -199,6 +199,19 @@
     "buildLockSha256": "28e95951c37a8fb94811cc478581ce6d6338f0734830f49a44ee147d8c391a15",
     "sourceSha256": "59d2b9af3207367496d345eea7a43d9632cf91bf557933b53b0d8afc64a69de9",
     "packedPluginIntegrity": "sha512-4vrq884RBwoOapPM8Su89JMH9RjlLTbwlXYPN6cf0V/qWxQAqubwQpar4+uCoBTL+IaIA/N06su58gN/6pyQew==",
+    "cutover": "BLOCKED"
+  },
+  "productBuild": {
+    "milestone": "M34",
+    "referenceCommit": "8b4d40ca4f4a7082f0de34e4ea1670c6c39bbecb",
+    "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m34.0",
+    "profile": "enterprise",
+    "runtime": "0.3.0-rc.1",
+    "verification": "bash acceptance/product.sh shell",
+    "hostChecks": { "linux-x64": "PASS", "darwin-arm64": "NOT RUN", "darwin-x64": "NOT RUN" },
+    "buildLockSha256": "28e95951c37a8fb94811cc478581ce6d6338f0734830f49a44ee147d8c391a15",
+    "sourceSha256": "e24d0e3e8c4b814a77e620b2057a14296c0e99b3a33ffa6886b51e3e518e32fe",
+    "packedPluginIntegrity": "sha512-SOndeEjjPZxljDvUd6kbj+YkBB7GhtdKOkrS9xilimKL2j6IQYFNhDMISGU0OERO6ia99mIeOAzdP7hT1F031w==",
     "cutover": "BLOCKED"
   },
   "acceptedPair": null,
@@ -219,11 +232,13 @@
     "docs/verification/M31.md",
     "docs/verification/M32.md",
     "docs/verification/M33.md",
+    "docs/verification/M34.md",
     "docs/upgrades/M29-recovery.md",
     "docs/upgrades/M29-parent.md",
     "docs/upgrades/M29-runtime.md"
   ],
   "limitations": [
+    "M34 adds an opt-in Stillroom shell to the private enterprise profile. Chromium desktop and mobile viewports on Linux x64 only; no native Mac, Docker Desktop, live issuer or production inference qualification.",
     "M33 supports a private installed API smoke on Linux x64 with a pinned local synthetic model only. No Stillroom shell, Mac worker qualification, abrupt-crash recovery or production provider approval.",
     "M32 is an opt-in loopback identity profile, not a deployed IdP integration, conversation service, account migration or production authorization.",
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",

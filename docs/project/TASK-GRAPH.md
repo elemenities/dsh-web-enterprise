@@ -12,7 +12,7 @@ Use one matching packet and its prerequisite receipt. Each packet specifies work
 | [M31](../../.agents/prompts/milestones/M31.md) | Packaging + Cordis · L | M30 tooling, M23 build inputs | [Linux package and closed profile verified; native Mac builds open](../verification/M31.md) |
 | [M32](../../.agents/prompts/milestones/M32.md) | Identity + security · L | M31 candidate | [Installed Linux login, live revocation and resource decisions; Mac runs open](../verification/M32.md) |
 | [M33](../../.agents/prompts/milestones/M33.md) | API + runtime · L | M32 authority | [Installed Linux personal Chat, SSE, revocation and graceful restart verified; synthetic model only](../verification/M33.md) |
-| [M34](../../.agents/prompts/milestones/M34.md) | Client + profile · L | M31 assets, M33 API | Installed Stillroom shell, sign-in and first send through real profile |
+| [M34](../../.agents/prompts/milestones/M34.md) | Client + profile · L | M31 assets, M33 API | [Installed Linux Stillroom login, first and returning Chat, revocation and shell rollback verified; Mac runs open](../verification/M34.md) |
 | [M35](../../.agents/prompts/milestones/M35.md) | Chat + storage · L | M33 events, M34 shell | Durable mappings and restart/replay contract |
 | [M36](../../.agents/prompts/milestones/M36.md) | IAM + migration · L | M32 identity, M35 storage | Policy revisions, effective access, audit and reversible migration |
 | [M37](../../.agents/prompts/milestones/M37.md) | Projects + tools · L | M35 lifecycle, M36 grants | Files, leases and independently authorized Standard |

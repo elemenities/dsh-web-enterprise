@@ -48,7 +48,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Exercise installed personal Chat with the isolated native worker
-        run: bash acceptance/product.sh api
+      - name: Exercise the installed API and Stillroom with the isolated native worker
+        run: bash acceptance/product.sh shell
       - name: Verify pinned runtime, isolated workers, browser and restore
         run: bash compatibility/m29/verify.sh

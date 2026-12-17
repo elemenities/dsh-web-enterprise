@@ -11,8 +11,9 @@ import { parse as parseYaml } from 'yaml';
 import { probe } from './product-probes.mjs';
 
 const PLUGIN = '@duiba/dsh-web-enterprise';
-const VERSION = '0.1.0-rc.6-m33.0';
-const MEMBERS = ['cordis.patch.yml', 'lib/index.js', 'lib/worker.mjs', 'package.json'];
+const VERSION = '0.1.0-rc.6-m34.0';
+const MEMBERS = ['cordis.patch.yml', 'lib/index.html', 'lib/index.js', 'lib/stillroom.css', 'lib/stillroom.js',
+  'lib/worker.mjs', 'package.json'];
 const ROWS = [
   { id: 'webserver', name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 0 } },
   { id: 'enterprise', name: PLUGIN },

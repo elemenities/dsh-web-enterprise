@@ -32,11 +32,111 @@ function cookie(response, name) {
   return field.split(';')[0];
 }
 
-async function browserLogin(origin, secrets, chat = false) {
+async function launchBrowser() {
   const key = new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' });
   const spki = createHash('sha256').update(key).digest('base64');
-  const browser = await chromium.launch({ executablePath: process.env.RC1_CHROMIUM,
+  return chromium.launch({ executablePath: process.env.RC1_CHROMIUM,
     args: [`--ignore-certificate-errors-spki-list=${spki}`, '--disable-background-networking'] });
+}
+
+// Portable login and refusal checks: no worker, Docker or Chat grant needed.
+async function shellLogin(origin, password) {
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    for (const route of ['/', '/stillroom.js', '/stillroom.css']) {
+      const result = await check(raw(origin + route), 200);
+      assert.match(result.headers.get('content-security-policy'), /default-src 'none'; script-src 'self'/);
+      assert.equal(result.headers.get('x-content-type-options'), 'nosniff');
+      assert.ok(!result.headers.has('set-cookie'));
+      await check(raw(origin + route + '?token=test'), 403);
+      await check(raw(origin + route, { origin }, '{}'), 403);
+    }
+    await check(raw(origin + '/', { 'x-forwarded-host': 'example.invalid' }), 403);
+    await check(raw(origin + '/api/v1/conversations'), 401);
+    await page.goto(origin);
+    await page.locator('#oidc').click();
+    await page.getByRole('link', { name: 'Unassigned' }).click();
+    await page.getByRole('heading', { name: 'Sign-in failed' }).waitFor();
+    await page.getByRole('link', { name: 'Return to Stillroom' }).click();
+    assert.equal(page.url(), origin + '/');
+    await page.locator('#username').fill('alice');
+    await page.locator('#password').fill(password);
+    await page.locator('#local button').click();
+    await page.locator('#denied').waitFor();
+    assert.equal(await page.locator('#account').textContent(), 'alice');
+    assert.equal(await page.locator('#composer').isVisible(), false);
+    const session = (await page.context().cookies(origin)).find(c => c.name === '__Host-session');
+    assert.ok(session?.httpOnly);
+    const headers = { cookie: `__Host-session=${session.value}` };
+    for (const path of ['/plugins/client.js', '/api', '/api/remote.mux', '/lib/worker.mjs', '/index.html',
+      '/stillroom.js.map', '/login', '/workspace', '/projects', '/admin', '/agent', '/temporary']) {
+      await check(raw(origin + path, headers), 403);
+    }
+    for (const route of ['projects', 'admin/policy', 'agent', 'temporary', 'workspace']) {
+      const response = await check(raw(`${origin}/api/v1/${route}`, headers), 403);
+      assert.deepEqual(await response.json(), { version: 1, code: 'denied', request: response.headers.get('x-request-id') });
+    }
+    await page.locator('#logout').click();
+    await page.locator('#login').waitFor();
+    await check(raw(origin + '/api/v1/me', headers), 401);
+    console.log(`Browser ${browser.version()}: shell assets, callback failure, local login, no-worker denial and logout passed`);
+  } finally { await browser.close(); }
+}
+
+async function verifyRevocation(origin, policy, save) {
+  const browser = await launchBrowser();
+  const tenant = policy.tenants[0];
+  const original = tenant.enabled;
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10_000);
+    await page.goto(origin);
+    await page.locator('#oidc').click();
+    await page.getByRole('link', { name: 'Alice' }).click();
+    await page.locator('#message').fill('abandoned');
+    await page.context().setOffline(true);
+    await page.getByText('Offline. Reconnect to verify access.', { exact: true }).waitFor();
+    assert.equal(await page.locator('#message').inputValue(), '');
+    await page.context().setOffline(false);
+    await page.locator('#message').waitFor();
+    await page.locator('#history button').first().waitFor();
+    const session = (await page.context().cookies(origin)).find(c => c.name === '__Host-session');
+    assert.ok(session);
+    const headers = { cookie: `__Host-session=${session.value}` };
+    const { csrf } = await (await check(raw(origin + '/api/v1/me', headers), 200)).json();
+    const send = token => raw(origin + '/api/v1/conversations', {
+      cookie: token.cookie, origin, 'x-csrf': token.csrf, 'content-type': 'application/json',
+    }, JSON.stringify({ key: crypto.randomUUID(), mode: 'chat', model: 'local', text: 'must not dispatch' }));
+    tenant.enabled = ['chat.personal.read'];
+    save();
+    await page.getByText(/access changed or expired/).waitFor();
+    await check(send({ ...headers, csrf }), 401);
+    assert.equal(await page.locator('#history button, #transcript article').count(), 0);
+    assert.equal(await page.locator('#new-chat').getAttribute('aria-keyshortcuts'), null);
+    await page.locator('#oidc').click();
+    await page.getByRole('link', { name: 'Alice' }).click();
+    await page.locator('#history button').first().waitFor();
+    await page.keyboard.press('Alt+Shift+N');
+    assert.equal(await page.locator('#composer').isVisible(), false);
+    assert.equal(await page.locator('#new-chat').isVisible(), false);
+    const current = (await page.context().cookies(origin)).find(c => c.name === '__Host-session');
+    const cookie = `__Host-session=${current.value}`;
+    const me = await (await check(raw(origin + '/api/v1/me', { cookie }), 200)).json();
+    const denial = await check(send({ cookie, csrf: me.csrf }), 403);
+    assert.equal((await denial.json()).code, 'denied');
+    assert.ok(await page.evaluate(() => !localStorage.length && !sessionStorage.length && !document.cookie));
+    console.log('Offline reset, live revocation, command removal, read-only reauthentication and direct send denial passed');
+  } finally {
+    tenant.enabled = original;
+    save();
+    await browser.close();
+  }
+}
+
+async function browserLogin(origin, secrets, chat = false) {
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
     await page.goto(origin + '/api/v1/login');
@@ -323,7 +423,10 @@ export async function exercise({ home, profile, digest }) {
       await me(current);
       await check(api('capabilities', current), 200);
     });
-    if (process.env.STAGE === 'api') {
+    env.DSH_ENTERPRISE_SHELL = '1';
+    await run(() => shellLogin(origin, password));
+    delete env.DSH_ENTERPRISE_SHELL;
+    if (process.env.STAGE === 'api' || process.env.STAGE === 'shell') {
       const { exerciseApi } = await import('./product-api.mjs');
       const actions = ['chat.personal.create', 'chat.personal.read', 'chat.personal.send'];
       for (const t of policy.tenants) {
@@ -357,6 +460,20 @@ export async function exercise({ home, profile, digest }) {
         };
         await exerciseApi({ run, sign, me, api, save, policy, env, origin: () => origin, audit, localSession, registry });
         await run(() => browserLogin(origin, secrets, true));
+        if (process.env.STAGE === 'shell') {
+          const { exerciseShell } = await import('./product-shell.mjs');
+          env.DSH_ENTERPRISE_SHELL = '1';
+          await run(async () => exerciseShell({ origin, browser: await launchBrowser(), store, password }));
+          await run(() => verifyRevocation(origin, policy, save));
+          delete env.DSH_ENTERPRISE_SHELL;
+          await run(async () => {
+            for (const path of ['/', '/stillroom.js', '/stillroom.css']) await check(raw(origin + path), 403);
+            const token = await sign('alice');
+            const list = await (await check(api('conversations', token), 200)).json();
+            assert.ok(list.items.length > 0, 'shell rollback lost access to conversations');
+            console.log('Shell disabled: assets refused and authenticated M33 catalog retained');
+          });
+        }
         inspectStores(store, audit);
       } finally {
         for (const entry of readdirSync(store, { withFileTypes: true })) {

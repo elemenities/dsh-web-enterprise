@@ -18,4 +18,10 @@ await build({
   bundle: true, format: 'esm', platform: 'node', target: 'node26', external: ['@deepseek-ai/*'],
 });
 renameSync(join(output, 'lib/index.mjs'), join(output, 'lib/index.js'));
+await build({
+  entryPoints: ['compiled/plugins/client/shell/app.js'], outfile: join(output, 'lib/stillroom.js'),
+  bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
+});
+copyFileSync('plugins/client/shell/index.html', join(output, 'lib/index.html'));
+copyFileSync('plugins/client/shell/style.css', join(output, 'lib/stillroom.css'));
 for (const file of ['package.json', 'cordis.patch.yml']) copyFileSync(join('enterprise', file), join(output, file));

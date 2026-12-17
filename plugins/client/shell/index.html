@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Stillroom</title>
+  <link rel="stylesheet" href="/stillroom.css">
+</head>
+<body>
+
+  <div id="loading" class="loading" role="status">One moment…</div>
+
+  <div id="login" hidden>
+    <section class="gate" aria-labelledby="gate-title">
+      <div class="gate-mark" aria-hidden="true">
+        <svg class="mark mark-lg" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M24 44C24 30 24 18 24 6"/>
+          <path d="M24 26C15 26 9 21 8 11c10 0 16 5 16 15Z"/>
+          <path d="M24 26c9 0 15-5 16-15-10 0-16 5-16 15Z"/>
+          <path d="M24 16c-5-2-8-6-8-12 5 2 8 6 8 12Z"/>
+        </svg>
+      </div>
+      <h1 id="gate-title">Stillroom</h1>
+      <p class="gate-tagline">Sign in to your conversations.</p>
+
+      <div id="sign-in-options">
+        <a id="oidc" class="gate-oidc" href="/api/v1/login" hidden>Continue with your account</a>
+        <div id="divider" class="gate-divider" role="separator"><span>or sign in locally</span></div>
+        <form id="local" method="post" action="/api/v1/local" autocomplete="on" hidden>
+          <div class="field">
+            <label for="username">Username</label>
+            <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="255">
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">
+          </div>
+          <button class="btn-primary" type="submit">Sign in</button>
+        </form>
+      </div>
+
+      <p id="login-error" class="gate-error" role="alert" hidden></p>
+    </section>
+  </div>
+
+  <div id="app" hidden>
+    <header id="topbar" class="topbar">
+      <a class="skip" href="#main">Skip to conversation</a>
+      <button id="menu" class="btn-icon nav-toggle" type="button" aria-label="Open chats" aria-controls="sidebar" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <span class="topbar-brand">
+        <svg class="mark" viewBox="0 0 48 48" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M24 44C24 30 24 18 24 6"/>
+          <path d="M24 26C15 26 9 21 8 11c10 0 16 5 16 15Z"/>
+          <path d="M24 26c9 0 15-5 16-15-10 0-16 5-16 15Z"/>
+        </svg>
+        <span class="brand-name">Stillroom</span>
+      </span>
+      <div class="topbar-account">
+        <span id="account" class="account-name"></span>
+        <button id="logout" class="btn-quiet" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside id="sidebar" class="sidebar" aria-label="Chats">
+        <div class="sidebar-head">
+          <button id="new-chat" class="btn-primary" type="button">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            New chat
+          </button>
+          <button id="close-nav" class="btn-icon nav-close" type="button" aria-label="Close chats" aria-controls="sidebar">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div id="history-region">
+          <h2 class="sidebar-heading" id="history-heading">Conversations</h2>
+          <nav id="history" aria-label="Conversation history"></nav>
+          <button id="more" class="btn-quiet more" type="button" hidden>More</button>
+        </div>
+      </aside>
+
+      <main id="main" class="main" tabindex="-1">
+        <p id="denied" class="notice-denied" role="status" hidden>Personal Chat is unavailable for this account.</p>
+
+        <section id="chat" class="chat" aria-label="Chat">
+          <div class="transcript" tabindex="0" role="region" aria-label="Conversation">
+            <div id="empty" class="empty">
+              <svg class="mark mark-empty" viewBox="0 0 48 48" width="56" height="56" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M24 44C24 30 24 18 24 6"/>
+                <path d="M24 26C15 26 9 21 8 11c10 0 16 5 16 15Z"/>
+                <path d="M24 26c9 0 15-5 16-15-10 0-16 5-16 15Z"/>
+                <path d="M24 16c-5-2-8-6-8-12 5 2 8 6 8 12Z"/>
+              </svg>
+              <h2 class="hero">What would you like to talk about?</h2>
+              <p class="hero-sub">Start a personal chat. Your messages are saved in your history.</p>
+            </div>
+            <div id="transcript" aria-live="polite"></div>
+          </div>
+
+          <p id="status" class="status" role="status"></p>
+          <button id="retry" class="btn-quiet retry" type="button" hidden>Try again</button>
+
+          <p class="mode">Personal Chat · Local test model</p>
+          <form id="composer" class="composer" autocomplete="off">
+            <label class="visually-hidden" for="message">Message</label>
+            <textarea id="message" rows="1" maxlength="4096" placeholder="Message Stillroom" enterkeyhint="send" spellcheck="false"></textarea>
+            <button id="send" class="btn-send" type="submit" aria-label="Send">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+            <button id="stop" class="btn-stop" type="button" aria-label="Stop" hidden>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            </button>
+          </form>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script type="module" src="/stillroom.js"></script>
+</body>
+</html>
