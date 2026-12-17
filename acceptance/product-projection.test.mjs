@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { Projection } from './a/source/compiled/packages/dsh-compat/projection.js';
+import { Projection, PromptProof } from './a/source/compiled/packages/dsh-compat/projection.js';
 import { snapshot as snapshotSchema } from './a/source/compiled/packages/contracts/chat.js';
 
 const event = (seq, type, data, extra = {}) => ({ type, seq, data, time: 0, ...extra });
@@ -17,6 +17,30 @@ const assistant = (seq, turn, value = '') => event(seq, 'assistant/message', {
   turn, message: { content: value ? [{ type: 'text', text: value }] : [] },
 });
 const fresh = () => new Projection();
+
+test('Stop before user/message requires a matching native inbox claim and user abort', () => {
+  const id = randomUUID();
+  const queue = event(0, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [{ id }] });
+  const claim = event(2, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [], removedCount: 1 });
+  const abort = event(3, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } });
+  const verify = (events, key = id) => {
+    const proof = new PromptProof(key);
+    const view = fresh();
+    for (const e of events) { proof.observe(e); view.push(frame(e)); }
+    proof.verify();
+    return view.snapshot();
+  };
+  const early = [queue, start(1), claim, abort];
+  assert.deepEqual(verify(early), { status: 'aborted', cursor: 4, draft: '', messages: [] });
+  assert.throws(() => verify(early, randomUUID()), /missing durable prompt/);
+  assert.throws(() => verify([...early, start(4, 2), done(5, 2)]), /unexpected turn/);
+  assert.throws(() => verify([queue, start(1), { ...abort, seq: 2 }]), /missing durable prompt/);
+  assert.throws(() => verify([...early.slice(0, 3), done(3)]), /missing durable prompt/);
+  assert.throws(() => verify([...early.slice(0, 3), event(3, 'turn/end', { ...abort.data, turn: 2 })]), /missing durable prompt/);
+  assert.throws(() => verify([...early.slice(0, 3), event(3, 'turn/end', {
+    turn: 1, reason: { kind: 'aborted', reason: { kind: 'disposed' } },
+  })]), /missing durable prompt/);
+});
 
 test('fresh projection: empty contract-shaped snapshot, no leaks', t => {
   const snap = fresh().snapshot();

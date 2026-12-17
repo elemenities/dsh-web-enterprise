@@ -201,7 +201,7 @@
     "packedPluginIntegrity": "sha512-4vrq884RBwoOapPM8Su89JMH9RjlLTbwlXYPN6cf0V/qWxQAqubwQpar4+uCoBTL+IaIA/N06su58gN/6pyQew==",
     "cutover": "BLOCKED"
   },
-  "productBuild": {
+  "shellProfile": {
     "milestone": "M34",
     "referenceCommit": "8b4d40ca4f4a7082f0de34e4ea1670c6c39bbecb",
     "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m34.0",
@@ -212,6 +212,19 @@
     "buildLockSha256": "28e95951c37a8fb94811cc478581ce6d6338f0734830f49a44ee147d8c391a15",
     "sourceSha256": "e24d0e3e8c4b814a77e620b2057a14296c0e99b3a33ffa6886b51e3e518e32fe",
     "packedPluginIntegrity": "sha512-SOndeEjjPZxljDvUd6kbj+YkBB7GhtdKOkrS9xilimKL2j6IQYFNhDMISGU0OERO6ia99mIeOAzdP7hT1F031w==",
+    "cutover": "BLOCKED"
+  },
+  "productBuild": {
+    "milestone": "M35",
+    "referenceCommit": "69576e7fb4363ff01c00a2bb331e9a67b9c60901",
+    "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m35.0",
+    "profile": "enterprise",
+    "runtime": "0.3.0-rc.1",
+    "verification": "bash acceptance/product.sh chat",
+    "hostChecks": { "linux-x64": "PASS", "darwin-arm64": "NOT RUN", "darwin-x64": "NOT RUN" },
+    "buildLockSha256": "28e95951c37a8fb94811cc478581ce6d6338f0734830f49a44ee147d8c391a15",
+    "sourceSha256": "07716163b34e24be63800ad090e606d4a070fb3e1ae69329a0f2d2bac61dae36",
+    "packedPluginIntegrity": "sha512-zQcHkqC53C8pISfCfkMyVaP33bHTH4qrcryFz3/bBXPWVhH6HBUXa3G35D3iR06fosf88W1q890tMr+h/HFy1A==",
     "cutover": "BLOCKED"
   },
   "acceptedPair": null,
@@ -233,11 +246,13 @@
     "docs/verification/M32.md",
     "docs/verification/M33.md",
     "docs/verification/M34.md",
+    "docs/verification/M35.md",
     "docs/upgrades/M29-recovery.md",
     "docs/upgrades/M29-parent.md",
     "docs/upgrades/M29-runtime.md"
   ],
   "limitations": [
+    "M35 verifies single-host personal Chat history, logical deletion and crash recovery on isolated Linux x64 only. Native logs are retained. No Mac worker, live inference, distributed fencing or production approval.",
     "M34 adds an opt-in Stillroom shell to the private enterprise profile. Chromium desktop and mobile viewports on Linux x64 only; no native Mac, Docker Desktop, live issuer or production inference qualification.",
     "M33 supports a private installed API smoke on Linux x64 with a pinned local synthetic model only. No Stillroom shell, Mac worker qualification, abrupt-crash recovery or production provider approval.",
     "M32 is an opt-in loopback identity profile, not a deployed IdP integration, conversation service, account migration or production authorization.",

@@ -39,6 +39,9 @@ function reset() {
 
 function signedOut(reason: string) {
   reset()
+  // Sign-out always clears a stale resume hash; the login gate is the only
+  // surface until a fresh authorization succeeds.
+  history.replaceState(null, '', location.pathname + location.search)
   get('loading').hidden = true
   login.hidden = false
   get('login-error').textContent = reason
@@ -136,7 +139,12 @@ async function boot() {
           try { await request('logout', {}); leave('Signed out.') }
           catch { leave('Sign-out could not be confirmed. Reload to check your session.') }
         }, { signal })
-        mount({ signal, actions: new Set(actions), request, closeNav: () => drawer(false), denied })
+        // Back and Forward repeat authentication and fetch a new snapshot.
+        const target = (id: string | null) => {
+          const hash = id === null ? '' : `#chat/${id}`
+          if (location.hash !== hash) history.pushState(null, '', location.pathname + hash)
+        }
+        mount({ signal, actions: new Set(actions), request, closeNav: () => drawer(false), denied, target })
       } catch { leave(unavailable) }
     }, { once: true })
   } catch { leave(unavailable) }
@@ -158,4 +166,5 @@ window.addEventListener('pagehide', reset)
 window.addEventListener('pageshow', event => { if (event.persisted) void boot() })
 window.addEventListener('offline', () => signedOut('Offline. Reconnect to verify access.'))
 window.addEventListener('online', boot)
+window.addEventListener('popstate', boot)
 void boot()

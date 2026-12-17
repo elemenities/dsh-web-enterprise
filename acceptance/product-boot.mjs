@@ -11,7 +11,7 @@ import { parse as parseYaml } from 'yaml';
 import { probe } from './product-probes.mjs';
 
 const PLUGIN = '@duiba/dsh-web-enterprise';
-const VERSION = '0.1.0-rc.6-m34.0';
+const VERSION = '0.1.0-rc.6-m35.0';
 const MEMBERS = ['cordis.patch.yml', 'lib/index.html', 'lib/index.js', 'lib/stillroom.css', 'lib/stillroom.js',
   'lib/worker.mjs', 'package.json'];
 const ROWS = [
@@ -138,6 +138,18 @@ for (const [index, artifact] of artifacts.entries()) {
   console.log(`artifact ${index + 1}: installed, composed, booted and restarted cleanly (sha256 ${digest})`);
   if (index === 0 && process.env.STAGE !== 'build') {
     const { exercise } = await import('./product-identity.mjs');
-    await exercise({ home, profile, digest });
+    let rollback;
+    if (process.env.STAGE === 'chat') {
+      const previous = mkdtempSync(join(root, 'work/prior-'));
+      const oldProfile = resolveProfileDir('enterprise', previous);
+      initProfile(oldProfile, []);
+      const [receipt] = read('m34/pack.json');
+      const archive = resolve('m34', receipt.filename);
+      execFileSync(process.execPath, [cli, 'plugin', '--profile', 'enterprise', 'add', `file:${archive}`], {
+        cwd: previous, env: { ...process.env, DSH_HOME: previous }, stdio: 'pipe', timeout: 180_000,
+      });
+      rollback = { home: previous, profile: oldProfile, digest: checkInstalled(oldProfile, resolve('m34/package')) };
+    }
+    await exercise({ home, profile, digest, rollback });
   }
 }

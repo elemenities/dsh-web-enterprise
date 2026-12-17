@@ -1,6 +1,8 @@
 # Project status
 
-**M34 · installed Stillroom login and personal Chat verified on isolated Linux; Mac and release gates open.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+**M35 · personal Chat history and crash recovery verified on isolated Linux; Mac and release gates open.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+
+- [M35 checks](../verification/M35.md): `bash acceptance/product.sh chat` exercises scoped title search, rename, archive, restore, logical deletion, browser rejoin, worker and controller loss, missing catalog and installed M34 rollback. Native records are retained. One controller, Linux x64, synthetic model only.
 
 - [M34 checks](../verification/M34.md): `bash acceptance/product.sh shell` verifies the opt-in Stillroom UI, local and OIDC login, first and returning Chat, streaming, stop, revocation and shell-only rollback. Desktop and mobile Chromium viewports on Linux x64. The shipped `web` UI is unchanged.
 - [M33 checks](../verification/M33.md): `bash acceptance/product.sh api` uses the same TLS listener and revocable identity for persistent personal Chat. Native worker, synthetic model, scoped SSE, cancellation and graceful restart verified. No production provider or abrupt-crash recovery yet. Linux x64 workers only.
@@ -25,6 +27,6 @@
 - [M29 checks and decision](../verification/M29.md): same locked rc.1 graph, two identical recovered packages and separate [synthetic recovery](../upgrades/M29-recovery.md). [Parent](../upgrades/M29-parent.md) already contained; [runtime](../upgrades/M29-runtime.md) comparison only. No new version adopted.
 - [Threat model](../architecture/THREAT-MODEL.md) · [feature map](../architecture/LEGACY-FEATURE-MAP.md) · [transition ADR](../architecture/ADR-001-fork-transition.md). No shared exposure while P0 gates are open.
 
-**Next decision:** M34 commit and M35 durable history, replay and crash recovery require separate authorization. Collect both native Mac login, build and identity receipts before claiming platform support; qualify worker isolation separately. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
+**Next decision:** M35 commit and M36 scoped administration and offline migration require separate authorization. Collect both native Mac login, build and identity receipts before claiming platform support; qualify worker isolation separately. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
 
 [Roadmap](ROADMAP.md) · [Task graph](TASK-GRAPH.md) · [Dispatch one approved packet](../../.agents/prompts/milestones/RUN.md)

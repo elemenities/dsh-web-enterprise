@@ -10,6 +10,7 @@ const https = z.string().refine(value => {
   try { const u = new URL(value); return u.protocol === 'https:' && u.origin === value } catch { return false }
 })
 const permission = z.enum(['chat.personal.create', 'chat.personal.read', 'chat.personal.send', 'chat.search',
+  'chat.personal.update', 'chat.personal.delete',
   'chat.temporary.create', 'agent.personal.run', 'project.list', 'project.read', 'role.manage', 'audit.read'])
 const grants = z.array(permission).max(64)
 const role = z.strictObject({ group: identifier, allow: grants, deny: grants })

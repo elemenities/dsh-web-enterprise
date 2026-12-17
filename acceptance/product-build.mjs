@@ -5,7 +5,6 @@ import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } 
 import { dirname, join, resolve } from 'node:path';
 import versions from '../compatibility/supported-versions.json' with { type: 'json' };
 
-const pins = versions.productBuild;
 const repo = resolve(import.meta.dirname, '..');
 const runtime = join(process.env.ROOT, 'runtime');
 assert.equal(process.cwd(), runtime);
@@ -21,6 +20,7 @@ const inputs = {
   'packages/dsh-compat/projection.ts': 'packages/dsh-compat/projection.ts',
   'packages/dsh-compat/worker.ts': 'packages/dsh-compat/worker.ts',
   'plugins/server/conversation/chat.ts': 'plugins/server/conversation/chat.ts',
+  'plugins/server/conversation/history.ts': 'plugins/server/conversation/history.ts',
   'plugins/server/http/api.ts': 'plugins/server/http/api.ts',
   'plugins/server/http/shell.ts': 'plugins/server/http/shell.ts',
   'plugins/client/shell/index.html': 'plugins/client/shell/index.html',
@@ -48,9 +48,9 @@ const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclud
   { cwd: repo, encoding: 'utf8' }).split('\0').filter(Boolean);
 assert.deepEqual(files.sort(), Object.values(inputs).sort(), 'unexpected product source inventory');
 
-function verify(source) {
+function verify(source, inventory, pins) {
   const hash = createHash('sha256');
-  for (const file of Object.keys(inputs)) {
+  for (const file of inventory) {
     const bytes = readFileSync(join(source, file));
     if (file === 'package-lock.json') assert.equal(createHash('sha256').update(bytes).digest('hex'), pins.buildLockSha256);
     hash.update(`${file}\0${bytes.length}\0`).update(bytes);
@@ -58,19 +58,27 @@ function verify(source) {
   assert.equal(hash.digest('hex'), pins.sourceSha256, 'product input drift');
 }
 
-for (const id of ['a', 'b']) {
+const builds = ['a', 'b'];
+if (process.env.STAGE === 'chat') builds.push('m34');
+for (const id of builds) {
+  const prior = id === 'm34';
+  const pins = prior ? versions.shellProfile : versions.productBuild;
+  const inventory = Object.keys(inputs).filter(file => !prior || file !== 'plugins/server/conversation/history.ts');
   const dir = join(runtime, id);
   const cwd = join(dir, 'source');
   const output = join(dir, 'package');
   mkdirSync(dir);
   mkdirSync(cwd);
-  for (const [target, path] of Object.entries(inputs)) {
+  for (const target of inventory) {
+    const path = inputs[target];
     const src = join(repo, path);
     assert.equal(realpathSync(src), src, `linked source: ${path}`);
+    const bytes = prior ? execFileSync('git', ['show', `${versions.productBuild.referenceCommit}:${path}`], { cwd: repo })
+      : readFileSync(src);
     mkdirSync(dirname(join(cwd, target)), { recursive: true });
-    writeFileSync(join(cwd, target), readFileSync(src), { flag: 'wx' });
+    writeFileSync(join(cwd, target), bytes, { flag: 'wx' });
   }
-  verify(cwd);
+  verify(cwd, inventory, pins);
   execFileSync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd, stdio: 'inherit' });
   execFileSync('npm', ['run', 'build', '--', output], { cwd, stdio: 'inherit' });
   const pack = execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', dir], { cwd: output });
@@ -85,7 +93,7 @@ for (const id of ['a', 'b']) {
     writeFileSync('profile.json', readFileSync(join(cwd, 'profile.json')), { flag: 'wx' });
     assert.throws(() => execFileSync(process.execPath, ['build.mjs', output], { cwd, stdio: 'pipe' }), /EEXIST/);
     appendFileSync(join(cwd, 'plugins/server/enterprise.ts'), '\n// drift\n');
-    assert.throws(() => verify(cwd), /product input drift/);
+    assert.throws(() => verify(cwd, inventory, pins), /product input drift/);
     console.log('Refused existing output and drifted source');
   }
 }

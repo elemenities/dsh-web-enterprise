@@ -8,6 +8,11 @@ import { Refusal } from '../auth/authority.js'
 import type { Caller, Chat } from '../conversation/chat.js'
 
 const cancel = z.strictObject({ attempt: z.uuid() })
+const title = z.string().trim().max(100).regex(/^[^\p{Cc}]*$/u)
+const search = z.strictObject({ q: title, archived: z.boolean(), after: z.uuid().optional() })
+const rename = z.strictObject({ title: title.min(1) })
+const archive = z.strictObject({ archived: z.boolean() })
+const remove = z.strictObject({ confirm: z.uuid() })
 const readers = new Map<AbortSignal, number>()
 const invalid = () => new ApiError(400, 'invalid_request')
 const denied = () => new ApiError(403, 'denied')
@@ -77,8 +82,9 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: 
     who.access()
     const url = req.url ?? ''
     const list = /^\/api\/v1\/conversations(?:\?after=([a-f0-9-]{36}))?$/.exec(url)
-    const item = /^\/api\/v1\/conversations\/([a-f0-9-]{36})\/(messages|cancel|history|events)$/.exec(url)
-    if ((!list && !item) || (list?.[1] && !z.uuid().safeParse(list[1]).success) ||
+    const item = /^\/api\/v1\/conversations\/([a-f0-9-]{36})\/(messages|cancel|history|events|rename|archive|delete)$/.exec(url)
+    const searching = req.method === 'POST' && url === '/api/v1/conversations/search'
+    if ((!list && !item && !searching) || (list?.[1] && !z.uuid().safeParse(list[1]).success) ||
         (item && !z.uuid().safeParse(item[1]).success)) throw denied()
     if (!chat) throw new ApiError(503, 'runtime_unavailable')
     const id = item?.[1]
@@ -87,7 +93,17 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: 
     let status = 200
     if (req.method === 'GET' && list) {
       action = 'chat.list'
-      result = chat.list(who, list[1] ?? '')
+      result = chat.list(who, { q: '', archived: false, after: list[1] })
+    } else if (searching) {
+      action = 'chat.search'
+      result = chat.list(who, await body(req, search))
+    } else if (id && req.method === 'POST' && (method === 'rename' || method === 'archive' || method === 'delete')) {
+      action = 'chat.' + method
+      const change = method === 'rename' ? await body(req, rename)
+        : method === 'archive' ? await body(req, archive) : await body(req, remove)
+      chat.change(who, id, change)
+      resource = id
+      status = 204
     } else if (req.method === 'POST' && (url === '/api/v1/conversations' || method === 'messages')) {
       action = 'chat.send'
       const receipt = await chat.send(who, id, await body(req, submission))
@@ -116,7 +132,7 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: 
         }
         return
       }
-      result = presentation(id, turn)
+      result = { ...presentation(id, turn), ...chat.metadata(who, id) }
     } else throw denied()
     who.access()
     who.audit(action, status, resource)

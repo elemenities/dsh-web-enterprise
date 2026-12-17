@@ -57,6 +57,8 @@ export function permits(access: Access, action: string, resource: Resource, avai
     case 'chat.personal.create':
     case 'chat.personal.read':
     case 'chat.personal.send':
+    case 'chat.personal.update':
+    case 'chat.personal.delete':
     case 'chat.search':
     case 'agent.personal.run':
       return resource.scope === 'personal' && resource.owner === access.principal.user && resource.retention === 'persistent'

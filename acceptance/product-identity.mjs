@@ -195,7 +195,10 @@ function fixtureState(root, binding, command, writable = false) {
 
 function inspectStores(root, audit) {
   const db = new DatabaseSync(join(root, 'catalog.sqlite'), { readOnly: true });
-  const rows = db.prepare('SELECT tenant, owner, session, id, status FROM conversations WHERE published=1').all();
+  const rows = db.prepare(`SELECT tenant,owner,session,id,status FROM conversations JOIN history USING(id)
+    WHERE published=1 OR deleted=1`).all();
+  assert.equal(db.prepare(`SELECT count(*) n FROM conversations WHERE status='running'`).get().n, 0);
+  assert.equal(db.prepare(`SELECT count(*) n FROM recovery JOIN conversations USING(id) WHERE published=0`).get().n, 0);
   db.close();
   assert.equal(new Set(rows.map(row => row.tenant)).size, 2);
   assert.equal(new Set(rows.map(row => row.session)).size, rows.length);
@@ -224,7 +227,7 @@ function inspectStores(root, audit) {
   console.log('Native session counts, owner/store binding, Chat preset, read-only permissions and tool-free requests passed');
 }
 
-export async function exercise({ home, profile, digest }) {
+export async function exercise({ home, profile, digest, rollback }) {
   const path = join(home, 'policy.json');
   const audit = path + '.audit';
   const secret = random();
@@ -257,8 +260,10 @@ export async function exercise({ home, profile, digest }) {
     renameSync(path + '.new', path);
   };
   let diagnostics = '';
-  async function run(test) {
-    const child = spawn(process.execPath, args, { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  async function run(test, installation = { home, digest }) {
+    const child = spawn(process.execPath, args, { cwd: installation.home, env: { ...env, DSH_HOME: installation.home },
+      stdio: ['ignore', 'pipe', 'pipe'] });
+    let killed = false;
     const closed = once(child, 'close');
     const lines = createInterface({ input: child.stdout });
     child.stderr.on('data', chunk => { diagnostics += chunk; });
@@ -273,16 +278,19 @@ export async function exercise({ home, profile, digest }) {
         timer = setTimeout(() => reject(new Error('identity startup timeout')), 30_000);
       });
       const [, url, hash] = await Promise.race([ready, closed.then(() => { throw new Error('early identity exit'); })]);
-      assert.equal(hash, digest);
+      assert.equal(hash, installation.digest);
       origin = url;
       const sockets = execFileSync('lsof', ['-nP', '-a', '-p', String(child.pid), '-iTCP', '-sTCP:LISTEN', '-Fn'], { encoding: 'utf8', timeout: 5000 });
       assert.deepEqual(sockets.split('\n').filter(line => line.startsWith('n')), [`n${new URL(origin).host}`]);
-      await test();
+      await test(() => { killed = child.kill('SIGKILL'); assert.ok(killed); }, () => assert.ok(child.kill('SIGSTOP')));
     } finally {
       clearTimeout(timer);
-      child.kill('SIGTERM');
+      if (!killed) child.kill('SIGTERM');
       const force = setTimeout(() => child.kill('SIGKILL'), 8000);
-      try { assert.equal((await closed)[0], 0, 'identity shutdown'); } finally { clearTimeout(force); }
+      try {
+        if (killed) assert.deepEqual(await closed, [null, 'SIGKILL']);
+        else assert.equal((await closed)[0], 0, 'identity shutdown');
+      } finally { clearTimeout(force); }
     }
   }
   const api = (route, token = '', headers = {}, body) => raw(`${origin}/api/v1/${route}`, { cookie: token, ...headers }, body);
@@ -426,7 +434,7 @@ export async function exercise({ home, profile, digest }) {
     env.DSH_ENTERPRISE_SHELL = '1';
     await run(() => shellLogin(origin, password));
     delete env.DSH_ENTERPRISE_SHELL;
-    if (process.env.STAGE === 'api' || process.env.STAGE === 'shell') {
+    if (['api', 'shell', 'chat'].includes(process.env.STAGE)) {
       const { exerciseApi } = await import('./product-api.mjs');
       const actions = ['chat.personal.create', 'chat.personal.read', 'chat.personal.send'];
       for (const t of policy.tenants) {
@@ -460,7 +468,7 @@ export async function exercise({ home, profile, digest }) {
         };
         await exerciseApi({ run, sign, me, api, save, policy, env, origin: () => origin, audit, localSession, registry });
         await run(() => browserLogin(origin, secrets, true));
-        if (process.env.STAGE === 'shell') {
+        if (['shell', 'chat'].includes(process.env.STAGE)) {
           const { exerciseShell } = await import('./product-shell.mjs');
           env.DSH_ENTERPRISE_SHELL = '1';
           await run(async () => exerciseShell({ origin, browser: await launchBrowser(), store, password }));
@@ -473,6 +481,25 @@ export async function exercise({ home, profile, digest }) {
             assert.ok(list.items.length > 0, 'shell rollback lost access to conversations');
             console.log('Shell disabled: assets refused and authenticated M33 catalog retained');
           });
+        }
+        if (process.env.STAGE === 'chat') {
+          const { exerciseHistory } = await import('./product-history.mjs');
+          const { exerciseReconnect } = await import('./product-reconnect.mjs');
+          const { exerciseRecovery } = await import('./product-recovery.mjs');
+          const grant = permissions => {
+            for (const t of policy.tenants) t.enabled = t.roles[0].allow = permissions;
+            save();
+          };
+          grant([...actions, 'chat.search', 'chat.personal.update', 'chat.personal.delete']);
+          const context = { run, sign, me, api, origin: () => origin, policy, save, audit };
+          await exerciseHistory(context);
+          env.DSH_ENTERPRISE_SHELL = '1';
+          const browser = await launchBrowser();
+          try {
+            await run(() => exerciseReconnect({ browser, origin }));
+            writeFileSync(join(rollback.profile, 'cordis.patch.yml'), readFileSync(join(profile, 'cordis.patch.yml')));
+            await exerciseRecovery({ ...context, browser, store, rollback, fixtureState, revertPolicy: () => grant(actions) });
+          } finally { await browser.close(); }
         }
         inspectStores(store, audit);
       } finally {

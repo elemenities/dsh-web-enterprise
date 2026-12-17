@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
@@ -35,8 +35,12 @@ export function privateDirectory(path: string) {
   }
 }
 
-type Job = {
-  session: string; tenant: string; owner: string; operation: Operation; signal: AbortSignal
+type Binding = { tenant: string; owner: string; session: string; attempt: string }
+const bindingOf = ({ tenant, owner, session }: Binding) =>
+  createHash('sha256').update(JSON.stringify([tenant, owner, session])).digest('hex')
+
+type Job = Binding & {
+  operation: Operation; signal: AbortSignal; verifyMessage?: string
   check(): void; prompt?: { text: string; messageId: string }; cancel?: AbortSignal
   opened?(view: Snapshot): void
   publish(view: Snapshot): void
@@ -48,6 +52,7 @@ export class Broker {
   readonly #docker: string
   readonly #modules: string
   readonly #fixture: string
+  readonly #group = randomUUID()
   constructor(readonly root: string) {
     privateDirectory(root)
     const uid = process.getuid?.()
@@ -68,12 +73,54 @@ export class Broker {
     this.#fixture = fixture
   }
 
+  // The catalog lease excludes another controller. Only reap workers with
+  // the previous launch's random label, by immutable Docker ID, never by PID.
+  drain(previous: string | undefined) {
+    if (previous) {
+      const label = `dsh.enterprise=${z.uuid().parse(previous)}`
+      const docker = (...args: string[]) => execFileSync(this.#docker, [...endpoint, ...args],
+        { env: {}, timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+      const running = () => docker('ps', '--no-trunc', '--quiet', '--filter', `label=${label}`)
+      const ids = running().split('\n').filter(Boolean)
+      if (ids.length) {
+        if (ids.some(id => !/^[0-9a-f]{64}$/.test(id))) throw new Error('unexpected worker id')
+        try { docker('kill', ...ids) } catch (error) {
+          // A worker may have exited on stdin EOF between list and kill.
+          if (running()) throw error
+        }
+      }
+    }
+    return this.#group
+  }
+
+  // Only an unpublished, controller-marked allocation can reach here.
+  // The fixture UID owns its nested log directories; it can see no sibling.
+  discard(job: Binding) {
+    const store = join(this.root, bindingOf(job))
+    if (!existsSync(store)) return
+    privateDirectory(store)
+    const marker = join(store, 'allocation')
+    if (!existsSync(marker)) return rmdirSync(store) // interrupted immediately after mkdir; empty only
+    if (readFileSync(marker, 'utf8') !== job.attempt) throw new Error('allocation mismatch')
+    const state = join(store, 'state')
+    // No worker could have touched state until the ACLs were fully installed.
+    if (existsSync(join(store, 'boot')) && existsSync(state)) {
+      if (realpathSync(state) !== state || !lstatSync(state).isDirectory()) throw new Error('unsafe state')
+      execFileSync(this.#docker, [...endpoint, 'run', ...restricted, ...mount(state, '/state', 'readonly=false'),
+        image, '/usr/bin/find', '/state', '-mindepth', '1', '-delete'], { env: {}, timeout: 5000, stdio: 'ignore' })
+    }
+    rmSync(store, { recursive: true })
+  }
+
   async execute(job: Job): Promise<Snapshot> {
     job.check()
-    const { session, tenant, owner, operation } = job
-    const binding = createHash('sha256').update(JSON.stringify([tenant, owner, session])).digest('hex')
+    const { session, operation } = job
+    const binding = bindingOf(job)
     const store = join(this.root, binding)
-    if (operation === 'create') mkdirSync(store, { mode: 0o700 })
+    if (operation === 'create') {
+      mkdirSync(store, { mode: 0o700 })
+      writeFileSync(join(store, 'allocation'), job.attempt, { flag: 'wx', mode: 0o600 })
+    }
     privateDirectory(store)
     const state = join(store, 'state')
     if (operation === 'create') {
@@ -95,7 +142,11 @@ export class Broker {
       }
       job.check()
     }
-    const scratch = mkdtempSync(join(this.root, 'boot-'))
+    // Per-store scratch is outside the writable state mount. A crash leaves
+    // at most one such directory, replaced on the next exclusive assignment.
+    const scratch = join(store, 'boot')
+    rmSync(scratch, { recursive: true, force: true })
+    mkdirSync(scratch, { mode: 0o700 })
     try {
       const code = join(scratch, 'plugin')
       mkdirSync(code)
@@ -105,7 +156,8 @@ export class Broker {
       writeFileSync(join(code, 'patch.json'), JSON.stringify(patch))
       execFileSync('/usr/bin/setfacl', ['-R', '-m', 'u:41001:rX', code])
       const args = [
-        'run', ...restricted, '--init', '--interactive', '--workdir', '/state/work',
+        'run', ...restricted, '--name', `dsh-chat-${binding}`, '--label', `dsh.enterprise=${this.#group}`,
+        '--init', '--interactive', '--workdir', '/state/work',
         ...mount(process.execPath, '/usr/bin/node'), ...mount(atomic, '/usr/lib/x86_64-linux-gnu/libatomic.so.1'),
         ...mount(this.#modules, '/opt/runtime/node_modules'), ...mount(code, '/opt/runtime/plugin'),
         ...mount(state, '/state', 'readonly=false'),
@@ -113,12 +165,16 @@ export class Broker {
         '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m', '-e', 'HOME=/state', '-e', 'DSH_HOME=/state/dsh',
         '-e', 'DSH_AGENTS_HOME=/state/agents', '-e', 'DSH_PERMISSION_MODE=read-only', '-e', 'NARB_DISABLE_NATIVE_CACHE=1',
         '-e', 'DSH_TELEMETRY_DISABLED=1', '-e', `ENTERPRISE_SESSION=${session}`, '-e', `ENTERPRISE_OPERATION=${operation}`,
+        ...(job.verifyMessage ? ['-e', `ENTERPRISE_RECOVERY=${job.verifyMessage}`] : []),
         '-e', `M24_SESSION=${session}`, '-e', 'M26_MODE=chat', image, '/usr/bin/timeout', '-s', 'KILL', '30s',
         '/usr/bin/node', '/opt/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '--profile', 'sdk-preset',
         '--patch', '/opt/runtime/plugin/patch.json',
       ]
       return await this.#exchange(args, job)
-    } finally { rmSync(scratch, { recursive: true, force: true }) }
+    } finally {
+      // Preserve the ready marker for interrupted first-open cleanup.
+      rmSync(join(scratch, 'plugin'), { recursive: true, force: true })
+    }
   }
 
   async #exchange(args: string[], job: Job) {

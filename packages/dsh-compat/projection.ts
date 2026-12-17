@@ -5,6 +5,7 @@
 // data only. Chat has no tools or approvals: unknown interactive events are
 // refused, only explicitly harmless echoes advance silently. The durable
 // cursor survives restarts; the transient draft never enters durable history.
+import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { snapshot as snapshotSchema, type Snapshot } from '../contracts/chat.js';
 
 // Bounded tolerance for out-of-order delivery; beyond this the feed is
@@ -51,6 +52,48 @@ function text(blocks: unknown): string {
 
 function clip(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value;
+}
+
+// rc.1 can abort during pre-step, before user/message exists. For that
+// case only, require the exact queued input, its claim and a user abort
+// in the same turn. Never turn an inbox record into transcript content.
+export class PromptProof {
+  #queued = false;
+  #turn: number | undefined;
+  #claimed = false;
+  #identified = false;
+
+  constructor(private readonly id: string) {}
+
+  observe(event: SessionEvent): void {
+    if (event.type === 'user/message' && event.data.source.kind === 'user') {
+      if (this.#identified || (this.#queued && event.data.id !== this.id)) throw new Error('unexpected prompt');
+      this.#identified = event.data.id === this.id;
+    } else if (event.type === 'agent/inbox/spliced' && event.data.target === 'next-turn') {
+      const { start, inserted, removedCount, outcome } = event.data;
+      if (this.#queued) {
+        if (!this.#turn || this.#claimed || start !== 0 || removedCount !== 1 || outcome || inserted.length) {
+          throw new Error('unexpected claim');
+        }
+        this.#claimed = true;
+      } else if (start === 0 && !removedCount && inserted.length === 1 && inserted[0]?.id === this.id) {
+        this.#queued = true;
+      }
+    } else if (event.type === 'turn/start') {
+      if (this.#identified || this.#turn !== undefined) throw new Error('unexpected turn');
+      if (this.#queued) this.#turn = event.data.turn;
+    } else if (event.type === 'turn/end' && this.#queued) {
+      const { turn, reason } = event.data;
+      if (this.#claimed && turn === this.#turn && reason.kind === 'aborted' && reason.reason.kind === 'user') {
+        this.#identified = true;
+      }
+      this.#queued = false;
+    }
+  }
+
+  verify(): void {
+    if (!this.#identified) throw new Error('missing durable prompt');
+  }
 }
 
 export class Projection {

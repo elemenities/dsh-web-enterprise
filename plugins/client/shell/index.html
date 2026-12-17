@@ -79,7 +79,16 @@
         </div>
         <div id="history-region">
           <h2 class="sidebar-heading" id="history-heading">Conversations</h2>
+          <form id="search" autocomplete="off" hidden>
+            <label class="visually-hidden" for="q">Search conversations by title</label>
+            <input id="q" name="q" type="search" maxlength="100" placeholder="Search titles" spellcheck="false">
+            <div class="archived-row">
+              <input id="archived" name="archived" type="checkbox">
+              <label for="archived">Archived</label>
+            </div>
+          </form>
           <nav id="history" aria-label="Conversation history"></nav>
+          <p id="no-matches" role="status" hidden>No conversations found.</p>
           <button id="more" class="btn-quiet more" type="button" hidden>More</button>
         </div>
       </aside>
@@ -88,6 +97,11 @@
         <p id="denied" class="notice-denied" role="status" hidden>Personal Chat is unavailable for this account.</p>
 
         <section id="chat" class="chat" aria-label="Chat">
+          <div id="conversation-tools" class="conversation-tools" hidden>
+            <button id="rename" class="btn-quiet" type="button" hidden>Rename</button>
+            <button id="archive" class="btn-quiet" type="button" hidden>Archive</button>
+            <button id="delete" class="btn-quiet danger" type="button" hidden>Delete</button>
+          </div>
           <div class="transcript" tabindex="0" role="region" aria-label="Conversation">
             <div id="empty" class="empty">
               <svg class="mark mark-empty" viewBox="0 0 48 48" width="56" height="56" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -120,6 +134,32 @@
       </main>
     </div>
   </div>
+
+  <dialog id="rename-dialog" class="dialog" aria-labelledby="rename-title">
+    <form id="rename-form" method="dialog" autocomplete="off">
+      <h2 id="rename-title">Rename conversation</h2>
+      <label class="visually-hidden" for="title">Title</label>
+      <input id="title" name="title" type="text" required minlength="1" maxlength="100" spellcheck="false">
+      <p id="rename-error" class="gate-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="btn-quiet" type="button" id="rename-cancel">Cancel</button>
+        <button class="btn-primary" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog" class="dialog" aria-labelledby="delete-title" aria-describedby="delete-hint">
+    <form id="delete-form" method="dialog" autocomplete="off">
+      <h2 id="delete-title">Delete conversation</h2>
+      <p id="delete-hint">This removes the chat from your history. Server records are retained. Type DELETE to confirm.</p>
+      <label class="visually-hidden" for="confirm">Type DELETE to confirm</label>
+      <input id="confirm" name="confirm" type="text" required pattern="DELETE" spellcheck="false" autocapitalize="none">
+      <div class="dialog-actions">
+        <button class="btn-quiet" type="button" id="delete-cancel">Cancel</button>
+        <button class="btn-primary danger" type="submit">Delete</button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module" src="/stillroom.js"></script>
 </body>

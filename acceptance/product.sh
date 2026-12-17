@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-if [[ ! ${1-} =~ ^(build|identity|api|shell)$ || $# -gt 2 || ( $# == 2 && ( -z $2 || -e $2 || -L $2 ) ) ]]; then
-  echo 'usage: bash acceptance/product.sh {build|identity|api|shell} [new-output-directory]' >&2
+if [[ ! ${1-} =~ ^(build|identity|api|shell|chat)$ || $# -gt 2 || ( $# == 2 && ( -z $2 || -e $2 || -L $2 ) ) ]]; then
+  echo 'usage: bash acceptance/product.sh {build|identity|api|shell|chat} [new-output-directory]' >&2
   exit 2
 fi
 # Only the explicit, digest-checked source export enters the compiler. Ignore
@@ -14,7 +14,7 @@ git diff --quiet HEAD -- acceptance/runtime || {
   exit 1
 }
 docker_cli=
-if [[ $1 == api || $1 == shell ]]; then
+if [[ $1 == api || $1 == shell || $1 == chat ]]; then
   source compatibility/worker-host.sh
   docker_cli=$(realpath "$(type -P docker)")
   [[ -x $docker_cli && -x /usr/bin/setfacl && $(id -u) != 0 && $(id -u) != 41001 ]]
@@ -38,10 +38,13 @@ node "$repo/acceptance/product-build.mjs"
 diff -qr a/package b/package
 cmp a/*.tgz b/*.tgz
 cp "$repo"/acceptance/product-{boot,probes}.mjs .
-if [[ $STAGE == shell ]]; then
+if [[ $STAGE == chat ]]; then
+  cp "$repo"/acceptance/product-{history,reconnect,recovery}.mjs .
+fi
+if [[ $STAGE == shell || $STAGE == chat ]]; then
   cp "$repo/acceptance/product-shell.mjs" .
 fi
-if [[ $STAGE == api || $STAGE == shell ]]; then
+if [[ $STAGE == api || $STAGE == shell || $STAGE == chat ]]; then
   cp "$repo"/acceptance/product-{api,projection.test}.mjs "$repo/compatibility/m24/fixture.mjs" .
   export DSH_ENTERPRISE_MODULES="$ROOT/runtime/node_modules" DSH_ENTERPRISE_TEST_MODEL="$ROOT/runtime/fixture.mjs"
   chmod -R a+rX "$DSH_ENTERPRISE_MODULES" "$ROOT/node/node_modules/node-linux-x64/bin/node"
@@ -64,5 +67,5 @@ BUILD
 if [[ $# == 2 ]]; then
   mkdir -- "$2"
   cp -- "$root"/runtime/a/*.tgz "$root/runtime/profile.json" "$2/"
-  if [[ $1 == shell ]]; then cp -- "$root"/runtime/stillroom-*.png "$2/"; fi
+  if [[ $1 == shell || $1 == chat ]]; then cp -- "$root"/runtime/stillroom-*.png "$2/"; fi
 fi

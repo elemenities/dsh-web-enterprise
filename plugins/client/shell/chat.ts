@@ -8,17 +8,28 @@ export interface Session {
   request: (path: string, body?: unknown) => Promise<unknown>
   closeNav: () => void
   denied: () => void
+  /**
+   * Reflects the open conversation in the opaque URL hash `#chat/<uuid>`;
+   * an empty id clears the hash (New Chat, deletion, sign-out). The hash is
+   * a resume hint only: every boot, Back or reload reauthorizes first, and
+   * no transcript is ever stored in the browser.
+   */
+  target: (id: string | null) => void
 }
 
-// API boundaries: history GET and each SSE frame share this full-snapshot shape.
+// History adds authorized metadata to the same snapshot used for streaming.
 const receipt = z.strictObject({ id: z.uuid(), attempt: z.uuid() })
 const frame = snapshot.extend(receipt.shape)
 type Frame = z.infer<typeof frame>
 const denied = z.strictObject({ status: z.literal('denied') })
-const list = z.strictObject({
-  items: z.array(z.strictObject({ id: z.uuid(), status: snapshot.shape.status })).max(20),
-  next: z.uuid().nullable(),
-})
+const title = z.string().trim().min(1).max(100)
+const metadata = { title, archived: z.boolean() }
+const historyFrame = frame.extend(metadata)
+const entries = z.strictObject({ id: z.uuid(), status: snapshot.shape.status, ...metadata })
+const list = z.strictObject({ items: z.array(entries).max(20), next: z.uuid().nullable() })
+type Entry = z.infer<typeof entries>
+
+const HASH = /^#chat\/([a-f0-9-]{36})$/
 
 export function mountChat(session: Session): void {
   const get = (id: string) => document.getElementById(id)!
@@ -34,32 +45,61 @@ export function mountChat(session: Session): void {
   const message = get('message') as HTMLTextAreaElement
   const send = get('send') as HTMLButtonElement
   const stop = get('stop') as HTMLButtonElement
+  const search = get('search') as HTMLFormElement
+  const query = get('q') as HTMLInputElement
+  const archivedToggle = get('archived') as HTMLInputElement
+  const noMatches = get('no-matches')
+  const renameBtn = get('rename') as HTMLButtonElement
+  const archiveBtn = get('archive') as HTMLButtonElement
+  const deleteBtn = get('delete') as HTMLButtonElement
+  const renameDialog = get('rename-dialog') as HTMLDialogElement
+  const renameForm = get('rename-form') as HTMLFormElement
+  const renameInput = get('title') as HTMLInputElement
+  const renameError = get('rename-error')
+  const deleteDialog = get('delete-dialog') as HTMLDialogElement
+  const confirmInput = get('confirm') as HTMLInputElement
+  const tools = get('conversation-tools')
+  const renameCancel = get('rename-cancel')
+  const deleteCancel = get('delete-cancel')
   const { signal } = session
   const canSend = session.actions.has('chat.personal.send')
   const canCreate = canSend && session.actions.has('chat.personal.create')
+  const canSearch = session.actions.has('chat.search')
+  const canUpdate = session.actions.has('chat.personal.update')
+  const canDelete = session.actions.has('chat.personal.delete')
 
   let currentId: string | null = null
   let currentAttempt = ''
+  let currentTitle = ''
+  let currentArchived = false
   let generation = 0
   let source: EventSource | null = null
   let pending: { submission: Submission; target: string | null } | null = null
   let busy = false
   let running = false
   let after: string | null = null
-  let listed = 0
-  let listing = 0
   let blocked = false
   let retryAction: (() => void) | undefined
+  let filter = { q: '', archived: false }
+  let listing = 0
 
   const closeEvents = () => { source?.close(); source = null }
 
   const refresh = () => {
     composer.hidden = !canSend || (!currentId && !canCreate)
-    send.disabled = busy || running || blocked || !!pending || !message.value.trim()
+    send.disabled = busy || running || blocked || !!pending || !message.value.trim() || currentArchived
     stop.hidden = !running || !currentAttempt || blocked
     send.hidden = !stop.hidden
-    message.disabled = busy || blocked || !!pending
+    // An archived chat is readable but cannot be sent until it is restored;
+    // no mutation runs during a held turn.
+    message.disabled = busy || blocked || !!pending || currentArchived
     newChat.disabled = busy
+    const editable = !!currentId && !!currentAttempt && !busy && !running && !pending
+    renameBtn.hidden = !canUpdate || !editable || currentArchived
+    archiveBtn.hidden = !canUpdate || !editable
+    archiveBtn.textContent = currentArchived ? 'Restore' : 'Archive'
+    deleteBtn.hidden = !canDelete || !editable
+    tools.hidden = renameBtn.hidden && archiveBtn.hidden && deleteBtn.hidden
   }
 
   const fail = (reason: string, next: () => void) => {
@@ -141,6 +181,16 @@ export function mountChat(session: Session): void {
     }
   }
 
+  // Titles are plain text via textContent; never markup, a route or a path.
+  const historyButton = (entry: Entry) => {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.dataset.id = entry.id
+    btn.textContent = entry.title
+    if (entry.archived) btn.title = 'Archived'
+    return btn
+  }
+
   const open = async (id: string) => {
     if (busy || signal.aborted) return
     generation += 1
@@ -148,6 +198,8 @@ export function mountChat(session: Session): void {
     closeEvents()
     currentId = id
     currentAttempt = ''
+    currentTitle = ''
+    currentArchived = false
     running = false
     pending = null
     retry.hidden = true
@@ -158,10 +210,13 @@ export function mountChat(session: Session): void {
     blocked = true
     refresh()
     markActive()
+    session.target(id)
     try {
-      const snap = frame.parse(await session.request(`conversations/${id}/history`))
+      const snap = historyFrame.parse(await session.request(`conversations/${id}/history`))
       if (signal.aborted || gen !== generation) return
       if (snap.id !== id) throw new Error('Unexpected conversation')
+      currentTitle = snap.title
+      currentArchived = snap.archived
       stop.disabled = false
       render(snap)
       if (running) openEvents(id)
@@ -172,24 +227,36 @@ export function mountChat(session: Session): void {
     refresh()
   }
 
-  const startNew = () => {
-    if (busy || !canCreate || signal.aborted) return
+  const resetView = () => {
     generation += 1
     closeEvents()
     currentId = null
     currentAttempt = ''
+    currentTitle = ''
+    currentArchived = false
     running = false
     pending = null
     retry.hidden = true
     status.textContent = ''
     transcript.replaceChildren()
-    empty.hidden = false
+    empty.hidden = !canCreate
     message.value = ''
     blocked = false
     markActive()
     session.closeNav()
+    session.target(null)
     refresh()
-    message.focus()
+    if (canCreate) message.focus()
+  }
+
+  const startNew = () => {
+    if (busy || !canCreate || signal.aborted) return
+    resetView()
+    if (query.value || archivedToggle.checked || filter.q) {
+      query.value = ''
+      archivedToggle.checked = false
+      void loadList(true)
+    }
   }
 
   const post = async () => {
@@ -213,8 +280,10 @@ export function mountChat(session: Session): void {
       running = true
       stop.disabled = false
       status.textContent = 'Waiting for a reply…'
+      session.target(currentId)
       openEvents(parsed.data.id)
-      if (!target) void loadHistory(true)
+      // A first send allocates a new row; surface it without resending.
+      if (!target) void loadList(true)
     } catch {
       if (signal.aborted || gen !== generation) return
       busy = false
@@ -226,7 +295,7 @@ export function mountChat(session: Session): void {
   const submit = async () => {
     if (busy || running || blocked || pending || !canSend || signal.aborted) return
     const text = message.value.trim()
-    if (!text || (!currentId && !canCreate)) return
+    if (!text || (!currentId && !canCreate) || currentArchived) return
     pending = { submission: { key: crypto.randomUUID(), text, mode: 'chat', model: 'local' }, target: currentId }
     empty.hidden = true
     message.value = ''
@@ -236,37 +305,125 @@ export function mountChat(session: Session): void {
     await post()
   }
 
-  const historyButton = (id: string) => {
-    listed += 1
-    const btn = document.createElement('button')
-    btn.type = 'button'
-    btn.dataset.id = id
-    btn.textContent = `Chat ${listed}`
-    return btn
-  }
-
-  const loadHistory = async (reset: boolean) => {
+  // Paging continues the submitted filter, not an unfinished search edit.
+  const loadList = async (reset: boolean) => {
     const version = ++listing
+    if (reset) {
+      after = null
+      filter = { q: canSearch ? query.value.trim() : '', archived: archivedToggle.checked }
+    }
     more.disabled = true
     try {
-      const parsed = list.safeParse(await session.request(
-        reset || after === null ? 'conversations' : `conversations?after=${encodeURIComponent(after)}`))
+      const response = filter.q || filter.archived
+        ? await session.request('conversations/search', { ...filter, ...(after ? { after } : {}) })
+        : await session.request(after ? `conversations?after=${after}` : 'conversations')
       if (signal.aborted || version !== listing) return
-      if (!parsed.success) throw new Error('Malformed list')
-      if (reset) { historyNav.replaceChildren(); listed = 0 }
-      for (const item of parsed.data.items) historyNav.append(historyButton(item.id))
-      after = parsed.data.next
-      more.hidden = parsed.data.next === null
-      region.hidden = historyNav.children.length === 0
+      const { items, next } = list.parse(response)
+      if (!after) historyNav.replaceChildren()
+      for (const item of items) {
+        historyNav.append(historyButton(item))
+        if (item.id === currentId) currentTitle = item.title
+      }
+      after = next
+      more.hidden = !next
+      more.textContent = 'More'
+      noMatches.hidden = historyNav.childElementCount !== 0
+      region.hidden = !canSearch && !canUpdate && !filter.archived && !historyNav.childElementCount
       markActive()
     } catch {
       if (signal.aborted || version !== listing) return
+      if (!after) historyNav.replaceChildren()
+      noMatches.hidden = true
       region.hidden = more.hidden = false
       more.textContent = 'Retry loading conversations'
     } finally {
       if (!signal.aborted && version === listing) more.disabled = false
     }
   }
+
+  const mutate = async (id: string, action: string, body: object, done: () => void) => {
+    if (busy || signal.aborted || id !== currentId) return
+    busy = true
+    retry.hidden = true
+    refresh()
+    try {
+      await session.request(`conversations/${id}/${action}`, body)
+      if (signal.aborted) return
+      busy = false
+      done()
+      void loadList(true)
+    } catch {
+      if (signal.aborted) return
+      busy = false
+      fail('Change not confirmed. Check this conversation.', () => void open(id))
+    }
+    refresh()
+  }
+
+  search.addEventListener('submit', event => {
+    event.preventDefault()
+    if (signal.aborted || busy) return
+    void loadList(true)
+  }, { signal })
+  archivedToggle.addEventListener('change', () => {
+    if (signal.aborted || busy) return
+    void loadList(true)
+  }, { signal })
+
+  renameBtn.addEventListener('click', () => {
+    if (!canUpdate || !currentId || currentArchived || busy || signal.aborted) return
+    renameInput.value = currentTitle
+    renameError.hidden = true
+    renameError.textContent = ''
+    renameDialog.showModal()
+    renameInput.select()
+  }, { signal })
+  // Native dialogs: Cancel, Escape and a backdrop click all just close.
+  renameCancel.addEventListener('click', () => { renameDialog.close() }, { signal })
+  deleteCancel.addEventListener('click', () => { deleteDialog.close() }, { signal })
+  renameDialog.addEventListener('click', event => {
+    if (event.target === renameDialog) renameDialog.close()
+  }, { signal })
+  deleteDialog.addEventListener('click', event => {
+    if (event.target === deleteDialog) deleteDialog.close()
+  }, { signal })
+  renameForm.addEventListener('submit', event => {
+    event.preventDefault()
+    if (!currentId || signal.aborted) return
+    const value = renameInput.value.trim()
+    if (!title.safeParse(value).success) {
+      renameError.textContent = 'Enter a title of 1–100 characters.'
+      renameError.hidden = false
+      return
+    }
+    const id = currentId
+    renameDialog.close()
+    void mutate(id, 'rename', { title: value }, () => { currentTitle = value })
+  }, { signal })
+
+  archiveBtn.addEventListener('click', () => {
+    if (!canUpdate || !currentId || busy || running || signal.aborted) return
+    const next = !currentArchived
+    const id = currentId
+    void mutate(id, 'archive', { archived: next }, () => { currentArchived = next })
+  }, { signal })
+
+  deleteBtn.addEventListener('click', () => {
+    if (!canDelete || !currentId || busy || signal.aborted) return
+    confirmInput.value = ''
+    deleteDialog.showModal()
+    confirmInput.focus()
+  }, { signal })
+  // Escape or cancel clears the typed confirmation; nothing is sent.
+  deleteDialog.addEventListener('close', () => { confirmInput.value = '' }, { signal })
+  deleteDialog.addEventListener('submit', event => {
+    event.preventDefault()
+    const id = currentId
+    if (!id || signal.aborted || busy || confirmInput.value !== 'DELETE') return
+    deleteDialog.close()
+    // Confirm the tombstone first; the view resets only after the 204.
+    void mutate(id, 'delete', { confirm: id }, resetView)
+  }, { signal })
 
   historyNav.addEventListener('click', event => {
     const id = (event.target as HTMLElement).dataset.id
@@ -276,7 +433,7 @@ export function mountChat(session: Session): void {
   }, { signal })
   more.addEventListener('click', () => {
     more.textContent = 'More'
-    void loadHistory(false)
+    void loadList(false)
   }, { signal })
   message.addEventListener('input', refresh, { signal })
   message.addEventListener('keydown', event => {
@@ -315,10 +472,18 @@ export function mountChat(session: Session): void {
     retry.hidden = true
     stop.hidden = true
     message.value = ''
+    query.value = renameInput.value = confirmInput.value = ''
+    archivedToggle.checked = false
+    if (renameDialog.open) renameDialog.close()
+    if (deleteDialog.open) deleteDialog.close()
   }, { once: true })
 
+  search.hidden = false
+  query.hidden = !canSearch
   empty.hidden = !canCreate
   status.textContent = canCreate ? '' : 'Select an existing conversation to read it.'
   refresh()
-  void loadHistory(true)
+  void loadList(true)
+  const boot = HASH.exec(location.hash)?.[1]
+  if (boot && z.uuid().safeParse(boot).success) void open(boot)
 }

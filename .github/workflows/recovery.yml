@@ -48,7 +48,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Exercise the installed API and Stillroom with the isolated native worker
-        run: bash acceptance/product.sh shell
+      - name: Exercise installed Stillroom history, worker loss and controller recovery
+        run: bash acceptance/product.sh chat
       - name: Verify pinned runtime, isolated workers, browser and restore
         run: bash compatibility/m29/verify.sh

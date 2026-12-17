@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-workspace'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { Snapshot } from '../contracts/chat.js'
-import { Projection } from './projection.js'
+import { Projection, PromptProof } from './projection.js'
 import { verifyIsolation } from './isolation.js'
 
 const CWD = '/state/work'
@@ -52,6 +52,8 @@ export const inject = ['agents', 'agentPresets', 'sessionPersistence', 'workspac
 export function apply(ctx: Context): void {
   const raw = process.env.ENTERPRISE_SESSION
   const assignment = process.env.ENTERPRISE_OPERATION
+  const recovery = process.env.ENTERPRISE_RECOVERY
+  if (recovery !== undefined && (assignment !== 'history' || !UUID.test(recovery))) throw new Error('invalid recovery')
   if (!raw || !UUID.test(raw) ||
       (assignment !== 'create' && assignment !== 'resume' && assignment !== 'history')) {
     // Fail the composition closed; a worker never serves an invalid assignment.
@@ -99,23 +101,31 @@ export function apply(ctx: Context): void {
         throw new Error('history refused')
       }
       let offset = 0
-      let identified = false
+      const proof = promptId ? new PromptProof(promptId) : undefined
+      let recovered = false
+      let completed = false
       for (;;) {
         const { events } = await reader.read(offset, PAGE)
         if (events.length > PAGE) throw new Error('page refused')
         for (const event of events) {
           if (event.seq !== offset) throw new Error('sequence gap')
           if (offset >= LIMIT) throw new Error('history limit')
-          if (promptId && event.type === 'user/message' && event.data.source.kind === 'user') {
-            if (identified) throw new Error('unexpected subsequent prompt')
-            identified = event.data.id === promptId
+          if (recovery && event.type === 'user/message' && event.data.source.kind === 'user') {
+            recovered = event.data.id === recovery
+            completed = false
           }
+          if (recovered && event.type === 'turn/end') {
+            completed = event.data.reason.kind === 'completed'
+            recovered = false
+          }
+          proof?.observe(event)
           target.push({ method: 'session.event', params: { event } })
           offset += 1
         }
         if (events.length < PAGE) break
       }
-      if (promptId && !identified) throw new Error('missing durable prompt')
+      proof?.verify()
+      if (recovery && !completed) target.fail()
     } finally {
       await reader.close()
     }
@@ -241,6 +251,9 @@ export function apply(ctx: Context): void {
     }
   })
 
+  // A visible first delta must not outrun the durable user message. Do not
+  // persist transient assistant text, or send a late draft after settlement.
+  let promptFlushed: Promise<void> | undefined
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     if (agent !== handle?.agent) return
     if (!isObject(frame) || frame.type !== 'chunk') return
@@ -248,7 +261,13 @@ export function apply(ctx: Context): void {
     if (!isObject(chunk) || chunk.type !== 'text-delta' || typeof chunk.text !== 'string') return
     try {
       projection.push({ method: 'delta', params: { text: chunk.text } })
-      if (phase === 'turn') send({ kind: 'live', view: projection.snapshot() })
+      if (phase === 'turn') {
+        promptFlushed ??= ctx.sessionPersistence.flush()
+        const view = projection.snapshot()
+        void promptFlushed.then(() => {
+          if (phase === 'turn') send({ kind: 'live', view })
+        }, fail)
+      }
     } catch {
       fail()
     }
