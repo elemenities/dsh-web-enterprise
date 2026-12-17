@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import versions from '../compatibility/supported-versions.json' with { type: 'json' };
 
 const pins = versions.productBuild;
@@ -14,7 +14,13 @@ const inputs = {
   'package-lock.json': 'packages/build/package-lock.json',
   'tsconfig.json': 'packages/build/tsconfig.json',
   'build.mjs': 'packages/build/build.mjs',
-  'index.ts': 'plugins/server/enterprise.ts',
+  'packages/contracts/identity.ts': 'packages/contracts/identity.ts',
+  'plugins/server/enterprise.ts': 'plugins/server/enterprise.ts',
+  'plugins/server/auth/providers.ts': 'plugins/server/auth/providers.ts',
+  'plugins/server/auth/authority.ts': 'plugins/server/auth/authority.ts',
+  'plugins/server/auth/routes.ts': 'plugins/server/auth/routes.ts',
+  'plugins/server/rbac/policy.ts': 'plugins/server/rbac/policy.ts',
+  'recovery/host/auth/password.js': 'recovery/host/auth/password.js',
   'enterprise/package.json': 'packages/enterprise/package.json',
   'enterprise/cordis.patch.yml': 'packages/enterprise/cordis.patch.yml',
   'profile.json': 'profiles/enterprise/package.json',
@@ -23,7 +29,7 @@ const inputs = {
 // Include untracked inputs in the inventory: git diff alone misses newly
 // added sources. Before a milestone commit, only the exact pinned export
 // is eligible. Never compile a directory glob or an incidental extra file.
-const paths = ['packages/build', 'packages/enterprise', 'plugins/server', 'profiles/enterprise'];
+const paths = ['packages/build', 'packages/enterprise', 'packages/contracts', 'plugins/server', 'profiles/enterprise', 'recovery/host/auth/password.js'];
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...paths],
   { cwd: repo, encoding: 'utf8' }).split('\0').filter(Boolean);
 assert.deepEqual(files.sort(), Object.values(inputs).sort(), 'unexpected product source inventory');
@@ -44,10 +50,10 @@ for (const id of ['a', 'b']) {
   const output = join(dir, 'package');
   mkdirSync(dir);
   mkdirSync(cwd);
-  mkdirSync(join(cwd, 'enterprise'));
   for (const [target, path] of Object.entries(inputs)) {
     const src = join(repo, path);
     assert.equal(realpathSync(src), src, `linked source: ${path}`);
+    mkdirSync(dirname(join(cwd, target)), { recursive: true });
     writeFileSync(join(cwd, target), readFileSync(src), { flag: 'wx' });
   }
   verify(cwd);
@@ -64,7 +70,7 @@ for (const id of ['a', 'b']) {
   if (id === 'a') {
     writeFileSync('profile.json', readFileSync(join(cwd, 'profile.json')), { flag: 'wx' });
     assert.throws(() => execFileSync(process.execPath, ['build.mjs', output], { cwd, stdio: 'pipe' }), /EEXIST/);
-    appendFileSync(join(cwd, 'index.ts'), '\n// drift\n');
+    appendFileSync(join(cwd, 'plugins/server/enterprise.ts'), '\n// drift\n');
     assert.throws(() => verify(cwd), /product input drift/);
     console.log('Refused existing output and drifted source');
   }

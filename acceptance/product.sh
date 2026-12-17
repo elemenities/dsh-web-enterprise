@@ -3,14 +3,14 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-if [[ ${1-} != build || $# -gt 2 || ( $# == 2 && ( -z $2 || -e $2 || -L $2 ) ) ]]; then
-  echo 'usage: bash acceptance/product.sh build [new-output-directory]' >&2
+if [[ ! ${1-} =~ ^(build|identity)$ || $# -gt 2 || ( $# == 2 && ( -z $2 || -e $2 || -L $2 ) ) ]]; then
+  echo 'usage: bash acceptance/product.sh {build|identity} [new-output-directory]' >&2
   exit 2
 fi
 # Only the explicit, digest-checked source export enters the compiler. Ignore
 # unrelated changes (in particular, never stage the legacy checkout's lib/).
-git diff --quiet HEAD -- packages/build packages/enterprise plugins/server profiles/enterprise acceptance/runtime || {
-  echo 'Product build inputs must be clean.' >&2
+git diff --quiet HEAD -- acceptance/runtime || {
+  echo 'Runtime inputs must be clean.' >&2
   exit 1
 }
 root=$(mktemp -d /tmp/dsh-product.XXXXXXXXXX)
@@ -19,7 +19,7 @@ trap 'rm -rf -- "$root"' EXIT
 mkdir "$root"/{home,dsh,agents,config,data,cache,state,tmp,pnpm,work,runtime}
 node_dir=$(dirname "$(node -p 'process.execPath')")
 npm_dir=$(dirname "$(type -P npm)")
-env -i ROOT="$root" HOME="$root/home" DSH_HOME="$root/dsh" DSH_AGENTS_HOME="$root/agents" DSH_TELEMETRY_DISABLED=1 \
+env -i STAGE="$1" ROOT="$root" HOME="$root/home" DSH_HOME="$root/dsh" DSH_AGENTS_HOME="$root/agents" DSH_TELEMETRY_DISABLED=1 \
   XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state" XDG_CACHE_HOME="$root/cache" \
   TMPDIR="$root/tmp" npm_config_cache="$root/cache/npm" PNPM_HOME="$root/pnpm" PATH="$npm_dir:$node_dir:/usr/bin:/bin:/usr/sbin" \
   CLI="$root/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" bash -euo pipefail <<'BUILD'
@@ -31,6 +31,15 @@ node "$repo/acceptance/product-build.mjs"
 diff -qr a/package b/package
 cmp a/*.tgz b/*.tgz
 cp "$repo"/acceptance/product-{boot,probes}.mjs .
+if [[ $STAGE == identity ]]; then
+  cp "$repo"/acceptance/product-{identity,policy.test}.mjs "$repo/compatibility/m25/issuer.mjs" .
+  node --test product-policy.test.mjs
+  install_chromium
+  printf '[req]\ndistinguished_name=dn\n[dn]\n[ext]\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n' > "$ROOT/tls.cnf"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -config "$ROOT/tls.cnf" -extensions ext \
+    -keyout "$ROOT/key.pem" -out "$ROOT/cert.pem" 2>/dev/null
+  export NODE_EXTRA_CA_CERTS="$ROOT/cert.pem" NODE_OPTIONS=--dns-result-order=ipv4first
+fi
 node product-boot.mjs a/*.tgz b/*.tgz
 BUILD
 if [[ $# == 2 ]]; then

@@ -162,7 +162,7 @@
     "privateInputSha256": "422a0ed070ccefd4e04a883b98d3029d15be5abdd020c9a64fb6e5a8c166108a",
     "cutover": "BLOCKED"
   },
-  "productBuild": {
+  "closedProfileBuild": {
     "milestone": "M31",
     "referenceCommit": "6a6b51fac5b5744a90af9bf5267ff984118d5abd",
     "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m31.0",
@@ -173,6 +173,19 @@
     "buildLockSha256": "bbd3cdc3e608496342e81b8eb50d2b4ff4a313a0e4b55b7f3db87233a2b6e1e0",
     "sourceSha256": "b44797df27e32e38facbc5cf70ce4706a3d0ad5577ee871c62fafcfc8e5b19cd",
     "packedPluginIntegrity": "sha512-s1C4VjZkGr1L+L1zr45HykPVlsUEZ5ZMLFhHB4Jjy1do3y86+8qcIhAkUycHuwttMYlY5yq7RNXbMEaTMSi+9Q==",
+    "cutover": "BLOCKED"
+  },
+  "productBuild": {
+    "milestone": "M32",
+    "referenceCommit": "5e8f7785fb98b3f1fec8de2cb62947fbaf94df0a",
+    "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m32.0",
+    "profile": "enterprise",
+    "runtime": "0.3.0-rc.1",
+    "verification": "bash acceptance/product.sh identity",
+    "hostChecks": { "linux-x64": "PASS", "darwin-arm64": "NOT RUN", "darwin-x64": "NOT RUN" },
+    "buildLockSha256": "28e95951c37a8fb94811cc478581ce6d6338f0734830f49a44ee147d8c391a15",
+    "sourceSha256": "a253db981d288abf1707e9e2afafb792e794ec2b8f011a7c2a31b01eec231f88",
+    "packedPluginIntegrity": "sha512-2KWmZ26/DU8JZJ5uC4DlO/fLtdaxsBcW9Kyc1P6KeD+H1OxPRRb9bT6t5qXzRPZW5CItm/GemarmkZO7g0oC9w==",
     "cutover": "BLOCKED"
   },
   "acceptedPair": null,
@@ -191,11 +204,13 @@
     "docs/verification/M29.md",
     "docs/verification/M30.md",
     "docs/verification/M31.md",
+    "docs/verification/M32.md",
     "docs/upgrades/M29-recovery.md",
     "docs/upgrades/M29-parent.md",
     "docs/upgrades/M29-runtime.md"
   ],
   "limitations": [
+    "M32 is an opt-in loopback identity profile, not a deployed IdP integration, conversation service, account migration or production authorization.",
     "Local package metadata and registry integrity declarations are not runtime or downloaded-byte verification.",
     "The peer probe uses the supported launcher, not standalone pnpm resolution. The profile lock embeds a disposable absolute path.",
     "M21.E held two callbacks. M22 withdrew both providers in the tested profile; this is not a supported pairing.",

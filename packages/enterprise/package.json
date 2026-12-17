@@ -1,6 +1,6 @@
 {
   "name": "@duiba/dsh-web-enterprise",
-  "version": "0.1.0-rc.6-m31.0",
+  "version": "0.1.0-rc.6-m32.0",
   "description": "DSH Web Enterprise candidate: an opt-in enterprise profile bundle for the pinned dsh v0.3.0-rc.1 runtime",
   "private": true,
   "type": "module",
@@ -26,6 +26,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
     "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1",
     "@deepseek-ai/dsh-cmdline": "0.3.0-rc.1",
     "@deepseek-ai/dsh-app-boot": "0.3.0-rc.1"
