@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-if [[ ! ${1-} =~ ^(build|identity|api|shell|chat|admin|projects)$ || $# -gt 2 || ( $# == 2 && ( -z $2 || -e $2 || -L $2 ) ) ]]; then
-  echo 'usage: bash acceptance/product.sh {build|identity|api|shell|chat|admin|projects} [new-output-directory]' >&2
+if [[ ! ${1-} =~ ^(build|identity|api|shell|chat|admin|projects|temporary)$ || $# -gt 2 || ( $# == 2 && ( -z $2 || -e $2 || -L $2 ) ) ]]; then
+  echo 'usage: bash acceptance/product.sh {build|identity|api|shell|chat|admin|projects|temporary} [new-output-directory]' >&2
   exit 2
 fi
 # Only the explicit, digest-checked source export enters the compiler. Ignore
@@ -38,16 +38,20 @@ node "$repo/acceptance/product-build.mjs"
 diff -qr a/package b/package
 cmp a/*.tgz b/*.tgz
 cp "$repo"/acceptance/product-{boot,probes}.mjs .
-if [[ $STAGE == projects ]]; then
+if [[ $STAGE == projects || $STAGE == temporary ]]; then
   cp "$repo"/acceptance/product-{projects,vault}.mjs .
 fi
-if [[ $STAGE == admin || $STAGE == projects ]]; then
+if [[ $STAGE == admin || $STAGE == projects || $STAGE == temporary ]]; then
   cp "$repo"/acceptance/product-{admin,migration}.mjs .
 fi
-if [[ $STAGE =~ ^(chat|admin|projects)$ ]]; then
+if [[ $STAGE == temporary ]]; then
+  cp "$repo"/acceptance/product-{temporary,temporary-browser,temporary-sinks}.mjs .
+  cp "$repo/compatibility/m27/inspect.mjs" inspect.mjs
+fi
+if [[ $STAGE =~ ^(chat|admin|projects|temporary)$ ]]; then
   cp "$repo"/acceptance/product-{history,reconnect,recovery}.mjs .
 fi
-if [[ $STAGE =~ ^(shell|chat|admin|projects)$ ]]; then
+if [[ $STAGE =~ ^(shell|chat|admin|projects|temporary)$ ]]; then
   cp "$repo/acceptance/product-shell.mjs" .
 fi
 if [[ $STAGE != build && $STAGE != identity ]]; then
@@ -73,5 +77,5 @@ BUILD
 if [[ $# == 2 ]]; then
   mkdir -- "$2"
   cp -- "$root"/runtime/a/*.tgz "$root/runtime/profile.json" "$2/"
-  if [[ $1 =~ ^(shell|chat|admin|projects)$ ]]; then cp -- "$root"/runtime/stillroom-*.png "$2/"; fi
+  if [[ $1 =~ ^(shell|chat|admin|projects|temporary)$ ]]; then cp -- "$root"/runtime/stillroom-*.png "$2/"; fi
 fi

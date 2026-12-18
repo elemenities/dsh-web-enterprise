@@ -115,7 +115,7 @@ export async function exerciseAdmin({ run, sign, me, api, origin, policy, save, 
     const temporary = await preview({ ...draft, roles: draft.roles.map(r => r.group === 'employees'
       ? role('employees', 'chat.temporary.create') : r) }, 200);
     const temporaryOnly = temporary.effective.find(e => e.id === view.members.find(m => m.name === 'alice').id);
-    assert.deepEqual(temporaryOnly.grants, ['chat.temporary.create']);
+    assert.deepEqual(temporaryOnly.grants, []); // No matching model grant.
     assert.deepEqual(temporaryOnly.actions, []);
     const { ticket, effective } = await preview(draft, 200);
     for (const [name, grant] of [['Agent only', 'agent.personal.run'], ['Project member', 'project.read']]) {

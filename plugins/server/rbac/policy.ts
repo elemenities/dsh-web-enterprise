@@ -27,7 +27,10 @@ export function resolve(policy: Policy, identity: Identity): Access | undefined 
     for (const role of roles) for (const action of role.deny) grants.delete(action)
     // The restricted Standard preset always exposes the note tool. An
     // incomplete grant must not admit that preset, even on a direct resume.
-    if (!grants.has('model.local.use')) grants.delete('project.chat.run')
+    if (!grants.has('model.local.use')) {
+      grants.delete('project.chat.run')
+      grants.delete('chat.temporary.create')
+    }
     if (!grants.has('model.local.use') || !grants.has('tool.format_note.use')) {
       grants.delete('agent.personal.run')
       grants.delete('project.agent.run')

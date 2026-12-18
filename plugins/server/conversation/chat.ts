@@ -7,6 +7,7 @@ import type { Access, Availability, Permission } from '../../../packages/contrac
 import { Broker } from '../../../packages/dsh-compat/broker.js'
 import { permits } from '../rbac/policy.js'
 import { Work } from './work.js'
+import { Temporary } from './temporary.js'
 import { initializeHistory, listHistory, changeHistory, type HistoryChange, type HistoryFilter } from './history.js'
 
 const actions = new Set<Permission>(['chat.personal.create', 'chat.personal.read', 'chat.personal.send',
@@ -37,6 +38,7 @@ export class Chat {
   readonly #writes = new Set<Promise<void>>()
   readonly #lifetime = new AbortController()
   readonly work?: Work
+  readonly temporary?: Temporary
   constructor(private readonly broker: Broker, roster?: (tenant: string) => readonly string[]) {
     const path = join(broker.root, 'catalog.sqlite')
     const lock = join(broker.root, 'controller.sqlite')
@@ -76,6 +78,8 @@ export class Chat {
       // for interrupted opens, so retries cannot create another session.
       db.exec(`UPDATE conversations SET status='failed' WHERE status='running'`)
       this.#reap()
+      const marker = process.env.DSH_ENTERPRISE_TEMPORARY
+      if (marker !== undefined) this.temporary = new Temporary(broker, marker)
     } catch (error) {
       catalog?.close()
       this.#lease.close()
@@ -97,7 +101,7 @@ export class Chat {
     this.#lifetime.abort()
     // Keep the catalog open until the workers have released their mounts
     // and each interrupted attempt has recorded its terminal outcome.
-    await Promise.allSettled([...this.#writes, ...this.#reading.values(), this.work?.close()])
+    await Promise.allSettled([...this.#writes, ...this.#reading.values(), this.work?.close(), this.temporary?.close()])
     this.#db.close()
     this.#lease.close()
   }

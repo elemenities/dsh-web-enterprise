@@ -98,7 +98,7 @@ process.stdout.write(JSON.stringify({ hits, registered, logs }));
 `;
 
 export function inspectLive(name, markers) {
-  assert.match(name, /^m24-[0-9a-f-]{36}$/, 'not an m24 worker');
+  assert.match(name, /^(?:m24-[0-9a-f-]{36}|[0-9a-f]{64})$/, 'expected fixture name or verified container ID');
   if (!markers || typeof markers !== 'object') throw new Error('m27 markers required');
   for (const kind of KINDS) {
     if (typeof markers[kind] !== 'string' || !/^[0-9a-f-]{36}$/.test(markers[kind])) throw new Error('m27 markers incomplete');
@@ -106,8 +106,9 @@ export function inspectLive(name, markers) {
   if (new Set(KINDS.map(kind => markers[kind])).size !== KINDS.length) throw new Error('m27 markers not distinct');
   let stdout;
   try {
-    stdout = execFileSync('docker', [...endpoint, 'exec', '-i', name, '/usr/bin/node', '-e', PROGRAM], {
-      input: JSON.stringify({ markers }), encoding: 'utf8', timeout: 30000, maxBuffer: 16 * 1024 * 1024,
+    const docker = process.env.DSH_ENTERPRISE_DOCKER ?? 'docker';
+    stdout = execFileSync(docker, [...endpoint, 'exec', '-i', name, '/usr/bin/node', '-e', PROGRAM], {
+      env: { PATH: process.env.PATH }, input: JSON.stringify({ markers }), encoding: 'utf8', timeout: 30000, maxBuffer: 16 * 1024 * 1024,
     });
   } catch (error) {
     const code = String(error.stderr ?? '').trim();

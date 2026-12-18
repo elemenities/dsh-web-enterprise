@@ -8,6 +8,8 @@ import { Refusal } from '../auth/authority.js'
 import { confirmation, preferences, proposal } from '../../../packages/contracts/admin.js'
 import type { Administration } from '../rbac/admin.js'
 import type { Caller, Chat } from '../conversation/chat.js'
+import { temporarySend, type TemporaryView } from '../../../packages/contracts/temporary.js'
+import type { Temporary } from '../conversation/temporary.js'
 import { projectChange, projectCreate, upload, removeFile, saveArtifact, workSend, answer } from '../../../packages/contracts/projects.js'
 import type { Work } from '../conversation/work.js'
 
@@ -17,9 +19,34 @@ const search = z.strictObject({ q: title, archived: z.boolean(), after: z.uuid()
 const rename = z.strictObject({ title: title.min(1) })
 const archive = z.strictObject({ archived: z.boolean() })
 const remove = z.strictObject({ confirm: z.uuid() })
+const temporaryEmpty = z.strictObject({})
 const readers = new Map<AbortSignal, number>()
 const invalid = () => new ApiError(400, 'invalid_request')
 const denied = () => new ApiError(403, 'denied')
+async function temporaryRoute(req: IncomingMessage, who: Caller, temporary: Temporary, raw: string): Promise<TemporaryView | undefined> {
+  if (req.headers['last-event-id'] !== undefined || raw.includes('?')) throw new ApiError(409, 'stale_cursor')
+  const match = /^\/api\/v1\/temporary(?:\/([a-f0-9-]{36})(?:\/(messages|stop))?)?$/.exec(raw)
+  if (!match) throw denied()
+  const [, id, kind] = match
+  if (id && !z.uuid().safeParse(id).success) throw denied()
+  if (req.method === 'GET' && !kind) return temporary.read(who, id)
+  if (req.method !== 'POST') throw denied()
+  if (!id) {
+    await body(req, temporaryEmpty)
+    return temporary.open(who)
+  }
+  if (!kind) throw denied()
+  temporary.read(who, id)
+  if (kind === 'messages') {
+    if (!temporary.available) throw new ApiError(503, 'runtime_unavailable')
+    const input = await body(req, temporarySend)
+    return temporary.send(who, id, input)
+  }
+  await body(req, temporaryEmpty)
+  temporary.stop(who, id)
+  return undefined
+}
+
 async function body<T>(req: IncomingMessage, schema: z.ZodType<T>, limit = 24_576): Promise<T> {
   const length = Number(req.headers['content-length'])
   if (!length || req.headers['content-type'] !== 'application/json' || req.headers['transfer-encoding']) throw invalid()
@@ -120,8 +147,20 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: 
   let resource = ''
   try {
     who = caller(request)
-    who.access()
+    const access = who.access()
     const url = req.url ?? ''
+    if (/^\/api\/v1\/temporary(?:[/?]|$)/.test(url)) {
+      if (!chat?.temporary) throw denied()
+      action = 'temporary.request'
+      if (!access.grants.has('chat.temporary.create')) throw denied()
+      const value = await temporaryRoute(req, who, chat.temporary, url)
+      who.access()
+      const status = value === undefined ? 204 : req.method === 'POST' && url.endsWith('/messages') ? 202 : 200
+      who.audit(action, status, '')
+      if (status === 204) res.writeHead(status).end()
+      else json(status, value)
+      return
+    }
     if (chat?.work && /^\/api\/v1\/(?:projects|work)(?:\/|$)/.test(url)) {
       action = url.startsWith('/api/v1/projects') ? 'project.request' : 'work.request'
       const value = await workRoute(req, who, chat.work, url)

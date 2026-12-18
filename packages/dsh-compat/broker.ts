@@ -1,8 +1,9 @@
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { snapshot, type Operation, type Snapshot } from '../contracts/chat.js'
@@ -55,6 +56,16 @@ type Job = Binding & {
   publish(view: Snapshot): void
 }
 
+// Frozen temporary runtime contract (M38.B): one fresh private Chat worker
+// per call, multiple sequential turns in the same session. opened fires once
+// after isolation verification; prompt sends one turn with a native UUID.
+type TemporaryJob = {
+  signal: AbortSignal; check(): void
+  lost(): void
+  opened(prompt: (text: string) => void): void
+  publish(view: Snapshot): void
+}
+
 // Explicit opt-in for the pinned offline model only. No host PATH, cloud
 // credentials, Docker context or controller home crosses this boundary.
 export class Broker {
@@ -92,14 +103,66 @@ export class Broker {
       const running = () => docker('ps', '--no-trunc', '--quiet', '--filter', `label=${label}`)
       const ids = running().split('\n').filter(Boolean)
       if (ids.length) {
+        if (ids.length > 32) throw new Error('drain overflow')
         if (ids.some(id => !/^[0-9a-f]{64}$/.test(id))) throw new Error('unexpected worker id')
         try { docker('kill', ...ids) } catch (error) {
           // A worker may have exited on stdin EOF between list and kill.
           if (running()) throw error
         }
       }
+      // A crashed launch may leave only its read-only code copies. Remove
+      // exactly that private generation under the exclusive catalog lease.
+      const staging = join(this.root, `temporary-${previous}`)
+      if (existsSync(staging)) {
+        privateDirectory(staging)
+        rmSync(staging, { recursive: true })
+      }
     }
     return this.#group
+  }
+
+  #plugin(code: string, temporary: boolean) {
+    mkdirSync(code, { mode: 0o700 })
+    copyFileSync(fileURLToPath(new URL('./worker.mjs', import.meta.url)), join(code, 'worker.mjs'))
+    copyFileSync(this.#fixture, join(code, 'model.mjs'))
+    if (digest(join(code, 'model.mjs')) !== modelHash) throw new Error('model drift')
+    const layers = temporary ? [...patch, { id: 'session-query-sqlite', config: { openAt: 'never', path: ':memory:' } }] : patch
+    writeFileSync(join(code, 'patch.json'), JSON.stringify(layers))
+    execFileSync('/usr/bin/setfacl', ['-R', '-m', 'u:41001:rX', code])
+    return [...mount(process.execPath, '/usr/bin/node'), ...mount(atomic, '/usr/lib/x86_64-linux-gnu/libatomic.so.1'),
+      ...mount(this.#modules, '/opt/runtime/node_modules'), ...mount(code, '/opt/runtime/plugin')]
+  }
+
+  // One fresh private native Chat worker per call, multiple sequential turns
+  // in the same session. Never touches the catalog, store or persistent state.
+  async temporary(job: TemporaryJob): Promise<void> {
+    const session = randomUUID()
+    const group = this.#group
+    const temporary = randomUUID()
+    const staging = join(this.root, `temporary-${group}`)
+    mkdirSync(staging, { recursive: true, mode: 0o700 })
+    privateDirectory(staging)
+    const scratch = mkdtempSync(join(staging, 'boot-'))
+    try {
+      job.check()
+      const args = [
+        'run', ...restricted, '--label', `dsh.enterprise=${group}`, '--label', `dsh.temporary=${temporary}`,
+        '--init', '--interactive', '--workdir', '/state',
+        ...this.#plugin(join(scratch, 'plugin'), true),
+        '--tmpfs', '/state:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=41001,gid=41001',
+        '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m',
+        '-e', 'HOME=/state', '-e', 'DSH_HOME=/state/dsh',
+        '-e', 'DSH_AGENTS_HOME=/state/agents', '-e', 'DSH_PERMISSION_MODE=read-only', '-e', 'NARB_DISABLE_NATIVE_CACHE=1',
+        '-e', 'DSH_TELEMETRY_DISABLED=1', '-e', 'DSH_TELEMETRY_MODE=DISABLED', '-e', 'M27_TEMPORARY=1',
+        '-e', `ENTERPRISE_SESSION=${session}`, '-e', 'ENTERPRISE_OPERATION=create',
+        '-e', 'ENTERPRISE_WORKSPACE=personal', '-e', `M24_SESSION=${session}`, '-e', 'M26_MODE=chat',
+        image, '/usr/bin/timeout', '-s', 'KILL', '30s', '/bin/sh', '-ec',
+        'mkdir -p /state/work; cd /state/work; exec /usr/bin/node /opt/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js --profile sdk-preset --patch /opt/runtime/plugin/patch.json',
+      ]
+      await this.#temporary(args, job, session, temporary)
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
+    }
   }
 
   // Only an unpublished, controller-marked allocation can reach here.
@@ -165,18 +228,10 @@ export class Broker {
     rmSync(scratch, { recursive: true, force: true })
     mkdirSync(scratch, { mode: 0o700 })
     try {
-      const code = join(scratch, 'plugin')
-      mkdirSync(code)
-      copyFileSync(fileURLToPath(new URL('./worker.mjs', import.meta.url)), join(code, 'worker.mjs'))
-      copyFileSync(this.#fixture, join(code, 'model.mjs'))
-      if (digest(join(code, 'model.mjs')) !== modelHash) throw new Error('model drift')
-      writeFileSync(join(code, 'patch.json'), JSON.stringify(patch))
-      execFileSync('/usr/bin/setfacl', ['-R', '-m', 'u:41001:rX', code])
       const args = [
         'run', ...restricted, '--name', `dsh-chat-${binding}`, '--label', `dsh.enterprise=${this.#group}`,
         '--init', '--interactive', '--workdir', '/state/work',
-        ...mount(process.execPath, '/usr/bin/node'), ...mount(atomic, '/usr/lib/x86_64-linux-gnu/libatomic.so.1'),
-        ...mount(this.#modules, '/opt/runtime/node_modules'), ...mount(code, '/opt/runtime/plugin'),
+        ...this.#plugin(join(scratch, 'plugin'), false),
         ...mount(state, '/state', 'readonly=false'),
         '--tmpfs', '/state/dsh/profiles:rw,nosuid,nodev,noexec,size=16m,uid=41001,gid=41001,mode=0700',
         '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m', '-e', 'HOME=/state', '-e', 'DSH_HOME=/state/dsh',
@@ -194,6 +249,97 @@ export class Broker {
       // Preserve the ready marker for interrupted first-open cleanup.
       rmSync(join(scratch, 'plugin'), { recursive: true, force: true })
     }
+  }
+
+  // Ephemeral exchange: one fresh worker, multiple sequential turns in the
+  // same session. Resolve only on confirmed removal; reject on uncertain.
+  async #temporary(args: string[], job: TemporaryJob, session: string, temporary: string): Promise<void> {
+    const docker = async (...argv: string[]) => (await executeFile(this.#docker, [...endpoint, ...argv],
+      { env: {}, timeout: 3000, maxBuffer: 128 * 1024 })).stdout.trim()
+    const identify = async () => {
+      const id = await docker('ps', '-aq', '--no-trunc', '--filter', `label=dsh.temporary=${temporary}`)
+      if (!id) return
+      if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('ambiguous worker')
+      const [info] = JSON.parse(await docker('inspect', id))
+      if (info.Id !== id || info.Config.Labels['dsh.enterprise'] !== this.#group ||
+          info.Config.Labels['dsh.temporary'] !== temporary) throw new Error('wrong worker')
+      return info
+    }
+    const child = spawn(this.#docker, [...endpoint, ...args], { env: {}, stdio: ['pipe', 'pipe', 'ignore'] })
+    const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
+    child.on('error', () => child.stdout.destroy())
+    const revoke = () => {
+      if (phase === 'turn' && child.stdin.writable) send({ kind: 'cancel' })
+      child.stdin.end()
+    }
+    child.stdin.on('error', () => child.stdout.destroy())
+    job.signal.addEventListener('abort', revoke, { once: true })
+    const timer = setTimeout(() => child.kill('SIGKILL'), 35_000)
+    const send = (value: object) => child.stdin.write(JSON.stringify(value) + '\n')
+    let phase: 'ready' | 'opening' | 'idle' | 'turn' = 'ready'
+    const inTurn = () => phase === 'turn'
+    const prompt = (text: string) => {
+      job.check()
+      if (phase !== 'idle' || !child.stdin.writable) throw new Error('worker unavailable')
+      phase = 'turn'
+      send({ kind: 'prompt', text, messageId: randomUUID() })
+    }
+    try {
+      let pending = ''
+      child.stdout.setEncoding('utf8')
+      for await (const chunk of child.stdout) {
+        pending += chunk
+        if (pending.length > 2_000_000) throw new Error('oversized worker frame')
+        let index: number
+        while ((index = pending.indexOf('\n')) >= 0) {
+          job.check()
+          const value: unknown = JSON.parse(pending.slice(0, index))
+          pending = pending.slice(index + 1)
+          if (phase === 'ready') {
+            if (ready.parse(value).session !== session) throw new Error('wrong session')
+            const info = await identify()
+            const host = info?.HostConfig
+            if (!info?.State.Running || !host.AutoRemove || !host.ReadonlyRootfs || host.NetworkMode !== 'none' ||
+                host.LogConfig.Type !== 'none' || info.LogPath || !host.Tmpfs['/state'] || !host.Tmpfs['/tmp'] ||
+                info.Mounts.some((m: { Type: string; RW: boolean }) => m.Type !== 'bind' || m.RW)) {
+              throw new Error('unverified isolation')
+            }
+            job.check()
+            phase = 'opening'
+            send({ kind: 'open' })
+            continue
+          }
+          const { kind, view } = frame.parse(value)
+          if (phase === 'opening' && kind === 'opened' && !view.messages.length && !view.draft) {
+            phase = 'idle'
+            job.opened(prompt)
+          } else if (inTurn() && kind === 'live' && view.status === 'running') {
+            job.publish(view)
+          } else if (inTurn() && kind === 'final' && view.status !== 'running') {
+            phase = 'idle'
+            job.publish(view)
+          } else throw new Error('unexpected worker frame')
+        }
+      }
+    } catch {
+      // A broken protocol ends the room. Only cleanup uncertainty should
+      // quarantine admission; never forward worker diagnostics or frames.
+    } finally {
+      job.signal.removeEventListener('abort', revoke)
+      job.lost()
+      revoke()
+      await closed
+      clearTimeout(timer)
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const info = await identify()
+        if (!info) return
+        await docker('rm', '-f', info.Id)
+      } catch { /* auto-removal may race inspect; verify absence below */ }
+      await delay(100 * (attempt + 1))
+    }
+    if (await identify()) throw new Error('unconfirmed temporary cleanup')
   }
 
   async #exchange(args: string[], job: Job) {

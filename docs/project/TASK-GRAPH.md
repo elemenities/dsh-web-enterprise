@@ -16,7 +16,7 @@ Use one matching packet and its prerequisite receipt. Each packet specifies work
 | [M35](../../.agents/prompts/milestones/M35.md) | Chat + storage · L | M33 events, M34 shell | [Installed Linux history, replay, crash recovery and M34 rollback verified; single controller only](../verification/M35.md) |
 | [M36](../../.agents/prompts/milestones/M36.md) | IAM + migration · L | M32 identity, M35 storage | [Installed Linux administration, revocation, policy rollback and stopped synthetic migration verified; live migration blocked](../verification/M36.md) |
 | [M37](../../.agents/prompts/milestones/M37.md) | Projects + tools · L | M35 lifecycle, M36 grants | [Installed Linux project membership, files, writer leases, restricted Standard and rollback verified; Temporary Chat disabled](../verification/M37.md) |
-| [M38](../../.agents/prompts/milestones/M38.md) | Privacy + workers · L | M35–37 execution and denial paths | Ephemeral policy, cleanup proof and disabled combinations |
+| [M38](../../.agents/prompts/milestones/M38.md) | Privacy + workers · L | M35–37 execution and denial paths | [Installed synthetic Linux lifecycle and cleanup verified; real input blocked by unqualified retention sinks](../verification/M38.md) |
 | [M39](../../.agents/prompts/milestones/M39.md) | QA + release owner · L | M30–38 receipts or proven exclusions | Exact digest, gate matrix, recovery rehearsal, separate approval |
 
 ## Historical series · milestones/m21-m29

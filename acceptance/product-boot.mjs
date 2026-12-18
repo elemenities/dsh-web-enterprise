@@ -11,7 +11,7 @@ import { parse as parseYaml } from 'yaml';
 import { probe } from './product-probes.mjs';
 
 const PLUGIN = '@duiba/dsh-web-enterprise';
-const VERSION = '0.1.0-rc.6-m37.0';
+const VERSION = '0.1.0-rc.6-m38.0';
 const MEMBERS = ['cordis.patch.yml', 'lib/index.html', 'lib/index.js', 'lib/offline.mjs', 'lib/stillroom.css', 'lib/stillroom.js',
   'lib/worker.mjs', 'package.json'];
 const ROWS = [
@@ -140,7 +140,7 @@ for (const [index, artifact] of artifacts.entries()) {
   if (index === 0 && process.env.STAGE !== 'build') {
     const { exercise } = await import('./product-identity.mjs');
     let rollback;
-    if (['chat', 'admin', 'projects'].includes(process.env.STAGE)) {
+    if (['chat', 'admin', 'projects', 'temporary'].includes(process.env.STAGE)) {
       const previous = mkdtempSync(join(root, 'work/prior-'));
       const oldProfile = resolveProfileDir('enterprise', previous);
       initProfile(oldProfile, []);

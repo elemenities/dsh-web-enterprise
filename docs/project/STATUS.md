@@ -1,6 +1,8 @@
 # Project status
 
-**M37 · managed Projects and restricted Agent verified on isolated Linux; Mac and release gates open.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+**M38 · synthetic Temporary Chat verified on isolated Linux; real input, Mac qualification and release blocked.** Product integration branch `milestones/m30-m39` starts at `2c6532a967be659e30e3b67fbb7617b5f76b4c76`. The previous `milestones/m21-m29` series remains private evidence only. No accepted runtime pair, live migration or release. Keep separate trust domains isolated.
+
+- [M38 checks](../verification/M38.md): `bash acceptance/product.sh temporary` exercises a separate, login-bound room with preapproved synthetic samples only. Ten termination paths, cleanup quarantine and restart, two-tab clearing and persistent controls passed twice. Default off. Host paging, crash collection, browser profile files and external retention remain unqualified.
 
 - [M37 checks](../verification/M37.md): `bash acceptance/product.sh projects` verifies native workspace membership, read and write isolation, text files, approval and cancellation, live revocation, extension rollback and prior Chat recovery. Single controller, synthetic model, one approved note tool. Temporary Chat stays off.
 
@@ -31,6 +33,6 @@
 - [M29 checks and decision](../verification/M29.md): same locked rc.1 graph, two identical recovered packages and separate [synthetic recovery](../upgrades/M29-recovery.md). [Parent](../upgrades/M29-parent.md) already contained; [runtime](../upgrades/M29-runtime.md) comparison only. No new version adopted.
 - [Threat model](../architecture/THREAT-MODEL.md) · [feature map](../architecture/LEGACY-FEATURE-MAP.md) · [transition ADR](../architecture/ADR-001-fork-transition.md). No shared exposure while P0 gates are open.
 
-**Next decision:** M37 commit and M38 Temporary Chat require separate authorization. Collect both native Mac login, build and identity receipts before claiming platform support; qualify worker isolation separately. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
+**Next decision:** M38 commit and M39 qualification require separate authorization. Exclude Temporary Chat from real use until the blocked sinks are qualified. Collect both native Mac login, build and identity receipts before claiming platform support; qualify worker isolation separately. Before cutover require authoritative attribution and supply-chain clearance (FORK-02, SEC-12), human `bash recovery/verify.sh --attended`, an approved integrated topology, supported migration pair, independent review, protected CI evidence and explicit release approval. No promotion, redistribution or shared deployment.
 
 [Roadmap](ROADMAP.md) · [Task graph](TASK-GRAPH.md) · [Dispatch one approved packet](../../.agents/prompts/milestones/RUN.md)

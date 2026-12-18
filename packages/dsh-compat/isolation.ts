@@ -1,5 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statfsSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
+
+// M27's tmpfs magic (TMPFS_SUPER_MAGIC), checked for the ephemeral mounts.
+const TMPFS = 0x01021994
 
 // Check the effective container, not just the flags requested of the daemon.
 export function verifyIsolation() {
@@ -12,6 +15,9 @@ export function verifyIsolation() {
       !['/', '/opt/runtime/node_modules', '/opt/runtime/plugin', '/usr/bin/node'].every(readOnly) ||
       process.cwd() !== '/state/work' || process.env.HOME !== '/state' || process.env.DSH_HOME !== '/state/dsh' ||
       existsSync('/var/run/docker.sock') || Object.keys(networkInterfaces()).some(name => name !== 'lo') ||
+      process.env.M27_TEMPORARY === '1' && (['/state', '/tmp'].some(path => statfsSync(path).type !== TMPFS ||
+        !mounts.some(([, target,, flags]) => target === path && ['noexec', 'nodev', 'nosuid'].every(f => flags?.split(',').includes(f)))) ||
+        !/^Max core file size\s+0\s+0\s+/m.test(read('/proc/self/limits'))) ||
       limit('cpu.max') !== '100000 100000' || limit('memory.max') !== '805306368' || limit('memory.swap.max') !== '0' ||
       limit('pids.max') !== '80') throw new Error('worker isolation unavailable')
   for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {

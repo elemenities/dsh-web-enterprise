@@ -69,7 +69,13 @@ export function mount(ctx: Context, path: string) {
     catch { ctx.logger.warn('enterprise: personal Chat unavailable') }
     ctx.effect(() => () => chat?.close(), 'enterprise: native Chat')
   }
-  const content = chat?.work?.available ?? (chat ? chatAvailable : disabled)
+  const base = chat?.work?.available ?? (chat ? chatAvailable : disabled)
+  const temporary = chat?.temporary
+  const content: Availability = temporary ? {
+    native: new Set([...base.native, 'chat.temporary.create'] as const),
+    environment: new Set([...base.environment, 'chat.temporary.create'] as const),
+    get temporary() { return temporary.available },
+  } : base
   const admin = process.env.DSH_ENTERPRISE_ADMIN === '1' ? new Administration(authority, path, content) : undefined
   if (admin) ctx.effect(() => () => admin.close(), 'enterprise: policy writer')
   if (root !== undefined || shell || admin) {

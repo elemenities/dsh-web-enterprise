@@ -1,6 +1,7 @@
 import { mountChat, type Session } from './chat.js'
 import { mountAdmin } from './admin.js'
 import { mountProjects } from './projects.js'
+import { mountTemporary } from './temporary.js'
 
 const get = (id: string) => document.getElementById(id)!
 const root = '/api/v1/'
@@ -71,12 +72,20 @@ const contributions: Contribution[] = [
       button.setAttribute('aria-keyshortcuts', 'Alt+Shift+N')
       signal.addEventListener('abort', () => button.removeAttribute('aria-keyshortcuts'), { once: true })
       document.addEventListener('keydown', event => {
+        // The temporary modal owns the shortcut while it is active.
+        if ((get('temp-dialog') as HTMLDialogElement).open) return
         if (!event.repeat && event.altKey && event.shiftKey && event.code === 'KeyN') {
           event.preventDefault()
           button.click()
         }
       }, { signal })
     },
+  },
+  {
+    // Temporary Chat is an independent dual grant: never implied by the
+    // personal Chat grants, and never a mode inside the personal composer.
+    slot: 'temporary', requires: ['chat.temporary.create'],
+    mount: mountTemporary,
   },
 ]
 
@@ -102,7 +111,7 @@ function mount(session: Session) {
   const work = actions.has('project.list') || actions.has('agent.personal.run')
   get('work-controls').hidden = !work
   if (work) mountProjects(session)
-  sidebar.hidden = menu.hidden = get('chat').hidden && !work
+  sidebar.hidden = menu.hidden = get('chat').hidden && !work && get('temporary').hidden
   get('denied').hidden = !get('chat').hidden
 }
 

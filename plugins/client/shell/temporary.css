@@ -1,0 +1,71 @@
+/* Stillroom — temporary chat entry, dialog and feed. Reuses the shell tokens
+   and button rhythm; nothing here is a security boundary. The surface is a
+   separate modal, never a mode in the persistent composer. */
+
+.sidebar-head:has(.temp-entry:not([hidden])) { flex-wrap: wrap; }
+.temp-entry { justify-content: flex-start; order: 1; flex-basis: 100%; }
+
+/* The dialog owns its own reading column and vertical rhythm. */
+.temp-dialog[open] {
+  width: min(34rem, calc(100vw - 2rem));
+  display: flex; flex-direction: column; gap: .5rem;
+  max-height: calc(100dvh - 2rem);
+}
+.temp-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.temp-head h2 { margin: 0; }
+#temp-close { flex: none; }
+
+.temp-notice {
+  margin: 0; font-size: .84rem; color: var(--ink-soft);
+  background: var(--linen); border: 1px solid var(--line);
+  border-radius: 10px; padding: .55rem .75rem;
+}
+
+.temp-status {
+  margin: 0; min-height: 1.4em; font-size: .88rem; font-style: italic;
+  color: var(--ink-soft);
+}
+.temp-status[data-kind="ended"] { color: var(--danger); font-style: normal; }
+.temp-status[data-kind="error"] { color: var(--danger); font-style: normal; }
+
+.temp-feed {
+  flex: 1; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: .35rem;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--card); padding: .55rem .8rem;
+}
+.temp-feed:empty { display: none; }
+.temp-feed article h2 {
+  margin: 0 0 .15rem; font-size: .74rem; font-weight: 700;
+  letter-spacing: .07em; text-transform: uppercase; color: var(--ink-soft);
+}
+.temp-feed article > div { font-size: .96rem; overflow-wrap: anywhere; }
+.temp-feed article.user > div {
+  white-space: pre-wrap;
+  background: var(--forest); color: var(--on-forest);
+  border-radius: var(--radius) var(--radius) 6px var(--radius);
+  padding: .5rem .8rem;
+}
+.temp-feed article.assistant > div {
+  background: light-dark(rgb(45 82 56 / .06), rgb(168 224 180 / .07));
+  border: 1px solid var(--line); border-radius: var(--radius) var(--radius) var(--radius) 6px;
+  padding: .5rem .8rem;
+}
+.temp-feed article.temp-draft > div { opacity: .85; }
+
+.temp-composer { display: flex; align-items: flex-end; gap: .5rem; }
+#temp-message {
+  flex: 1; min-width: 0; resize: none; line-height: 1.5; field-sizing: content;
+  max-height: 8rem; background: var(--card);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: .55rem .8rem; box-shadow: var(--shadow);
+}
+#temp-message:focus-visible { outline-offset: 0; border-color: var(--forest); }
+#temp-message::placeholder { color: var(--ink-soft); opacity: .85; }
+#temp-message:disabled { opacity: .6; cursor: default; }
+#temp-stop { background: var(--danger-soft); color: var(--danger); }
+#temp-stop:hover { border-color: var(--danger); }
+
+@media (max-width: 760px) {
+  .temp-dialog[open] { width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); padding: 1.3rem 1.1rem 1.1rem; }
+}

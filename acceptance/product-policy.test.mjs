@@ -224,8 +224,8 @@ test('permits: temporary retention requires availability and the separate grant'
   assert.ok(!permits(access, 'chat.personal.create', own, off));
   const on = availability();
   assert.ok(!permits(access, 'chat.temporary.create', own, on));
-  const granted = policy([tenant('north', ['chat.personal.create', 'chat.temporary.create'], [
-    role('chat', ['chat.personal.create', 'chat.temporary.create']),
+  const granted = policy([tenant('north', ['chat.personal.create', 'chat.temporary.create', 'model.local.use'], [
+    role('chat', ['chat.personal.create', 'chat.temporary.create', 'model.local.use']),
   ], [account('alice', 'Alice', ['chat'])])]);
   const g = resolve(granted, identity('alice', ['chat']));
   assert.ok(g);
@@ -233,6 +233,12 @@ test('permits: temporary retention requires availability and the separate grant'
   assert.ok(!permits(g, 'chat.temporary.create', resource(g.principal.user), on));
   assert.ok(!permits(g, 'chat.personal.create', own, on));
   assert.ok(!permits(g, 'chat.temporary.create', own, off));
+  const missing = policy([tenant('north', ['chat.temporary.create'], [
+    role('chat', ['chat.temporary.create']),
+  ], [account('alice', 'Alice', ['chat'])])]);
+  const m = resolve(missing, identity('alice', ['chat']));
+  assert.ok(m);
+  assert.ok(!permits(m, 'chat.temporary.create', own, on));
 });
 
 test('permits: project eligibility never grants tenant-wide access', () => {

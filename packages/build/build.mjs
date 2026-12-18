@@ -23,7 +23,7 @@ await build({
   bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
 });
 copyFileSync('plugins/client/shell/index.html', join(output, 'lib/index.html'));
-writeFileSync(join(output, 'lib/stillroom.css'), ['style.css', 'admin.css', 'projects.css']
+writeFileSync(join(output, 'lib/stillroom.css'), ['style.css', 'admin.css', 'projects.css', 'temporary.css']
   .map(file => readFileSync(join('plugins/client/shell', file), 'utf8')).join('\n'));
 copyFileSync('packages/migration/offline.mjs', join(output, 'lib/offline.mjs'));
 for (const file of ['package.json', 'cordis.patch.yml']) copyFileSync(join('enterprise', file), join(output, file));

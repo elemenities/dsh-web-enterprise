@@ -68,7 +68,7 @@ export class Administration {
 
   constructor(private authority: Authority, path: string, chat: Availability) {
     const actions = new Set<Permission>([...chat.native, 'role.manage', 'audit.read', 'settings.personal'])
-    this.available = { native: actions, environment: actions, temporary: false }
+    this.available = { native: actions, environment: actions, get temporary() { return chat.temporary } }
     const lock = path + '.writer'
     if (existsSync(lock) && !lstatSync(lock).isFile()) throw deny()
     this.#lease = new DatabaseSync(lock, { timeout: 0 })

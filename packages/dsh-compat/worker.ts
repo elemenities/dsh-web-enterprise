@@ -20,6 +20,7 @@ const PAGE = 64
 const LIMIT = 4096
 const MAX_TEXT = 4096
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const TEMPORARY = process.env.M27_TEMPORARY === '1'
 // Inbound wire frames are strict: exact key sets only, no extra fields.
 type Wire =
   | { kind: 'open' }
@@ -61,7 +62,8 @@ export function apply(ctx: Context): void {
       (!management && assignment !== 'create' && assignment !== 'resume' && assignment !== 'history') ||
       (assignment === 'register' ? registration !== 'new' : !UUID.test(registration) &&
         (management || (registration !== 'personal' && !(registration === 'retired' && assignment === 'history')))) ||
-      (recovery !== undefined && (assignment !== 'history' || registration !== 'personal' || mode !== 'chat' || !UUID.test(recovery)))) {
+      (recovery !== undefined && (assignment !== 'history' || registration !== 'personal' || mode !== 'chat' || !UUID.test(recovery))) ||
+      (TEMPORARY && (mode !== 'chat' || registration !== 'personal' || assignment !== 'create' || recovery))) {
     throw new Error('worker assignment invalid')
   }
   const preset = mode
@@ -221,6 +223,7 @@ export function apply(ctx: Context): void {
     if (!agent || agent.status !== 'idle') throw new Error('agent')
     verifySelection(agent)
     promptId = messageId
+    promptFlushed = undefined
     projection.begin()
     phase = 'turn'
     agent.followup(freezeMessage({
@@ -251,7 +254,7 @@ export function apply(ctx: Context): void {
           JSON.stringify(verified.messages) !== JSON.stringify(live.messages)) {
         throw new Error('durable mismatch')
       }
-      phase = 'done'
+      phase = TEMPORARY ? 'idle' : 'done'
       send({ kind: 'final', view: verified })
     } catch {
       fail()
