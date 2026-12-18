@@ -182,13 +182,14 @@ async function browserLogin(origin, secrets, chat = false) {
 }
 
 // Only the fixture UID can read or dispose of the private native logs.
-function fixtureState(root, binding, command, writable = false) {
+function fixtureState(root, binding, command, writable = false, snapshot) {
   assert.match(binding, /^[a-f0-9]{64}$/);
   return execFileSync(process.env.DSH_ENTERPRISE_DOCKER, [
     '--host', 'unix:///var/run/docker.sock', 'run', '--rm', '--pull=never', '--network=none',
     '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user', '41001:41001',
     '--log-driver=none', '--cpus=1', '--memory=128m', '--pids-limit=16',
     '--mount', `type=bind,src=${join(root, binding, 'state')},dst=/state,readonly=${!writable}`,
+    ...(snapshot ? ['--mount', `type=bind,src=${join(snapshot, binding, 'state')},dst=/snapshot,readonly`] : []),
     process.env.FIXTURE_IMAGE, ...command,
   ], { env: {}, timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
 }
@@ -510,7 +511,7 @@ export async function exercise({ home, profile, digest, rollback }) {
           try {
             await run(() => exerciseReconnect({ browser, origin }));
             writeFileSync(join(rollback.profile, 'cordis.patch.yml'), readFileSync(join(profile, 'cordis.patch.yml')));
-            await exerciseRecovery({ ...context, browser, store, rollback, fixtureState, revertPolicy: () => grant(actions) });
+            await exerciseRecovery({ ...context, browser, store, rollback, fixtureState, env, profile, revertPolicy: () => grant(actions) });
           } finally { await browser.close(); }
         }
         if (['admin', 'projects', 'temporary'].includes(process.env.STAGE)) {
@@ -544,7 +545,7 @@ export async function exercise({ home, profile, digest, rollback }) {
           delete env.DSH_ENTERPRISE_ADMIN;
           delete env.DSH_ENTERPRISE_CHAT;
           delete env.DSH_ENTERPRISE_SHELL;
-          await exerciseMigration({ offline, sample, password, passwordHash, authenticate: async (policyPath, bearer, subject) => {
+          await exerciseMigration({ offline, sample, password, passwordHash, authenticate: async (policyPath, bearer, subject, revoked = []) => {
             // Run only a copy: even the audit file must stay outside the sealed generation.
             writeFileSync(path, readFileSync(policyPath));
             await run(async () => {
@@ -553,8 +554,12 @@ export async function exercise({ home, profile, digest, rollback }) {
                 'content-type': 'application/json' }, JSON.stringify({ username, password }));
               const alice = cookie(await check(login('alice'), 204), 'session');
               assert.equal((await me(alice)).user, createHash('sha256').update(JSON.stringify(['local', subject])).digest('base64url'));
-              for (const name of ['disabled', 'bob']) await check(login(name), 401);
+              for (const name of ['disabled', 'bob', ...revoked]) await check(login(name), 401);
               assert.deepEqual(await (await check(api('capabilities', alice), 200)).json(), { actions: [] });
+              if (process.env.REQUEST === 'release') {
+                for (const route of ['/', '/api/remote.mux', '/api/session.export', '/api/v1/conversations',
+                  '/api/v1/projects', '/api/v1/temporary']) await check(raw(origin + route, { cookie: alice }), 403);
+              }
             });
           } });
         }

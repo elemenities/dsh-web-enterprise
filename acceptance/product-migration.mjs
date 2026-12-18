@@ -2,6 +2,7 @@
 // own lib/offline.mjs and the pinned runtime's @deepseek-ai/dsh-session. No provider, listener, network or mock.
 // Staged beside the runtime under $ROOT/work (umask 077), never in the live home.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -165,9 +166,47 @@ export async function exerciseMigration({ offline, sample, password, passwordHas
     assert.deepEqual(lineage[0], { type: 'session', ...header, id: child, cwd: '/state/project', isSeeded: true, parentSession: parent, origin: 'side' });
     const cut = lineage.findLastIndex((e, i) => i > 0 && e.type === 'session/end-seed' && e.data?.inherited === true);
     assert.ok(cut > 1 && isDeepStrictEqual(lineage.slice(1, cut), parentLog.slice(1, cut)), 'inherited fork prefix changed');
-    // The one successful candidate with bob revoked is the only policy proven.
+    // Exercise a copy of the candidate policy without activating imported content.
     await authenticate(candidate.policy, source.bearer, sub('alice'));
     assert.ok(password && /^scrypt\$16384\$8\$1\$/.test(passwordHash), 'synthetic credential material only');
+    if (process.env.REQUEST === 'release') {
+      // The child exits after durable activation but before acknowledging it.
+      const lost = fresh('ack-lost');
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import { migrate } from './offline.mjs';
+        migrate(...JSON.parse(process.argv[1]));
+        process.exit(73);
+      `, JSON.stringify([source.dir, lost, scope, options])], { timeout: 10_000, stdio: 'ignore' });
+      assert.equal(result.status, 73, 'activation did not reach the lost acknowledgement boundary');
+      assert.deepEqual(read(join(lost, 'active.json')), { generation: 'candidate', ...options });
+      const sealed = manifest(lost);
+      assert.equal(migrate(source.dir, lost, scope, options).generation, 'candidate');
+      assert.deepEqual(manifest(lost), sealed, 'retry changed activated bytes');
+
+      // A torn rollback may leave a staged tree but must not move the pointer.
+      const revoked = [ids.bob, ids.carol].sort();
+      const undo = { digest: dry.digest, revoked, rollback: true };
+      const retained = manifest(candidate.tree);
+      assert.throws(() => migrate(source.dir, target, scope, { ...undo, interrupt: true }), /interrupted before activation/);
+      assert.deepEqual(read(candidate.active), { generation: 'candidate', ...options });
+      assert.deepEqual(manifest(candidate.tree), retained);
+      const back = migrate(source.dir, target, scope, undo);
+      assert.deepEqual(read(back.active), { generation: 'restored', digest: dry.digest, revoked });
+      const auth = read(unit(back.tree, 'auth')).tables;
+      assert.deepEqual(auth.login_sessions, {});
+      assert.deepEqual([auth.groups, auth.roles], [tables.auth.tables.groups, tables.auth.tables.roles]);
+      for (const name of ['bob', 'carol']) {
+        assert.equal(auth.users[ids[name]].disabled, true);
+        assert.ok(denied(read(back.access), name));
+      }
+      for (const file of ['dsh/preferences.json', 'project/artifact.bin', 'dsh/attachments/example.bin']) {
+        assert.ok(readFileSync(join(back.tree, file)).equals(readFileSync(join(source.dir, file))), file);
+      }
+      for (const id of [personal, ...shared]) assert.ok(readFileSync(log(back.tree, id)).equals(readFileSync(log(source.dir, id))));
+      await authenticate(back.policy, source.bearer, sub('alice'), ['carol']);
+      assert.deepEqual(manifest(source.dir), before);
+      console.log('Offline post-activation exit, exact retry, interrupted rollback and two revoked logins passed');
+    }
     console.log(`Offline migration: ${before.length} entries; candidate, restored and reconciled generations verified`);
   } finally {
     rmSync(work, { recursive: true, force: true });

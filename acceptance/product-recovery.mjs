@@ -14,7 +14,7 @@ const binding = ({ tenant, owner, session }) => createHash('sha256').update(JSON
 const docker = (...args) => execFileSync(process.env.DSH_ENTERPRISE_DOCKER, ['--host', 'unix:///var/run/docker.sock', ...args],
   { timeout: 5000, encoding: 'utf8', env: {}, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
-export async function exerciseRecovery({ browser, run, sign, me, api, origin, store, rollback, fixtureState, revertPolicy }) {
+export async function exerciseRecovery({ browser, run, sign, me, api, origin, store, rollback, fixtureState, revertPolicy, env, profile }) {
   const catalog = join(store, 'catalog.sqlite');
   function row(sql, ...args) {
     const db = new DatabaseSync(catalog, { readOnly: true, timeout: 1000 });
@@ -224,4 +224,8 @@ export async function exerciseRecovery({ browser, run, sign, me, api, origin, st
     assert.equal((await api(route(deleted), cookie)).status, 404);
   });
   console.log('Missing catalog refused; installed M34 rollback, native continuation and M35 reopen passed');
+  if (process.env.REQUEST === 'release') {
+    const { exerciseCheckpoint } = await import('./product-checkpoint.mjs');
+    await exerciseCheckpoint({ run, sign, api, env, rollback, profile, fixtureState, binding, prompt, post, history, terminal });
+  }
 }

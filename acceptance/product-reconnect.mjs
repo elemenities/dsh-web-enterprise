@@ -110,6 +110,22 @@ export async function exerciseReconnect({ browser, origin }) {
     assert.equal(page.url(), held, 'Back reopened the same held turn');
     assert.equal(await page.locator('#message').inputValue(), '', 'no resubmit');
     await noStorage();
+    if (process.env.REQUEST === 'release') {
+      await page.locator('#message').fill('unsent offline draft');
+      await context.setOffline(true);
+      await page.locator('#login-error').filter({ hasText: 'Offline' }).waitFor();
+      assert.equal(await page.locator('#app').isVisible(), false);
+      assert.equal(await page.locator('#transcript article').count(), 0);
+      assert.equal(await page.locator('#message').inputValue(), '');
+      await noStorage();
+      await context.setOffline(false);
+      await page.locator('#empty').waitFor();
+      assert.equal(await page.locator('#account').textContent(), 'alice');
+      assert.equal(await page.locator('#message').inputValue(), '');
+      assert.equal(sends.length, 3, 'offline recovery posted a new conversation');
+      await noStorage();
+      console.log('Browser offline clearing and authenticated reconnect passed');
+    }
     console.log('Browser history, lost acknowledgement, double click, reload, Back, cancellation and empty storage passed');
   } finally {
     await context.close();

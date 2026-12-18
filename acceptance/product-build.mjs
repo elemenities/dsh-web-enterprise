@@ -62,6 +62,13 @@ const paths = ['packages/build', 'packages/enterprise', 'packages/contracts', 'p
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...paths],
   { cwd: repo, encoding: 'utf8' }).split('\0').filter(Boolean);
 assert.deepEqual(files.sort(), Object.values(inputs).sort(), 'unexpected product source inventory');
+if (process.env.REQUEST === 'release') {
+  // Qualification changes may be uncommitted, but the product must be
+  // identical to the named candidate, not just to a locally edited pin.
+  const { candidateCommit } = versions.qualification;
+  execFileSync('git', ['merge-base', '--is-ancestor', candidateCommit, 'HEAD'], { cwd: repo });
+  execFileSync('git', ['diff', '--quiet', candidateCommit, '--', ...paths, 'acceptance/runtime'], { cwd: repo });
+}
 
 function verify(source, inventory, pins) {
   const hash = createHash('sha256');

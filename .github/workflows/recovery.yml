@@ -25,16 +25,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Exercise the installed login on the native host
+      - name: Require the native host
+        run: test "$(uname -sm)" = "${{ matrix.host }}"
+      - name: Qualify native macOS login, installation and legacy recovery without workers
+        if: runner.os == 'macOS'
+        run: bash acceptance/product.sh release
+      - name: Verify Linux login and parity without granting access to the worker daemon
+        if: runner.os == 'Linux'
         run: |
-          test "$(uname -sm)" = "${{ matrix.host }}"
           bash acceptance/rc1-release.sh --smoke
-      - name: Build and exercise the opt-in enterprise package twice
-        run: bash acceptance/product.sh identity
-      - name: Compare the pinned enterprise lineage
-        run: node compatibility/m29/parent.mjs
-      - name: Build twice, compare, install, exercise and roll back
-        run: bash recovery/verify.sh
+          bash acceptance/product.sh identity
+          node compatibility/m29/parent.mjs
+          bash recovery/verify.sh
   rehearsal:
     needs: parity
     # Never give pull-request code the lab's Docker host. Dispatch only from
@@ -48,7 +50,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Exercise installed temporary, projects, approvals, administration, migration and Chat recovery
-        run: bash acceptance/product.sh temporary
+      - name: Qualify the installed candidate and rehearse stopped rollback
+        run: bash acceptance/product.sh release
       - name: Verify pinned runtime, isolated workers, browser and restore
         run: bash compatibility/m29/verify.sh

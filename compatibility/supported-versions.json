@@ -266,6 +266,24 @@
     "packedPluginIntegrity": "sha512-XkUWQZIPOke5jfPAlEcJJdbMOsvMeA/OpQ/JkwrXgeuDG0mcM8M1YI6qBGqBaHcNfJnj0kuWzchk+AJqVQ1jYA==",
     "cutover": "BLOCKED"
   },
+  "qualification": {
+    "milestone": "M39",
+    "candidateCommit": "de396806d8da98e141272a3655362808a00148c4",
+    "archiveSha256": "6126f03feb82aec24ac75df0143caa490e5fd26d8e407c360c18ace16aff1431",
+    "verification": "bash acceptance/product.sh release",
+    "hostChecks": { "linux-x64": "PASS", "darwin-arm64": "NOT RUN", "darwin-x64": "NOT RUN" },
+    "scope": "Installed synthetic rehearsal only. Native macOS targets identity and legacy recovery, not workers.",
+    "receiptSha256": "9e329ab6c525f1c8e4c0ad3e9396ace3e7328d061fc2a3b443661da7afead7d3",
+    "decision": "HOLD",
+    "redistribution": "BLOCKED",
+    "liveMigration": "BLOCKED",
+    "temporaryInput": "BLOCKED",
+    "rollback": {
+      "personalFixture": "shellProfile",
+      "legacy": "rollback.verifiedArtifact",
+      "scope": "Separate stopped generations only; never mount enterprise data in web."
+    }
+  },
   "acceptedPair": null,
   "evidence": [
     "docs/analysis/INITIAL-DISCOVERY.md",
@@ -289,6 +307,7 @@
     "docs/verification/M36.md",
     "docs/verification/M37.md",
     "docs/verification/M38.md",
+    "docs/verification/M39.md",
     "docs/upgrades/M29-recovery.md",
     "docs/upgrades/M29-parent.md",
     "docs/upgrades/M29-runtime.md"
