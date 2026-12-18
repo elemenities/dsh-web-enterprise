@@ -438,7 +438,7 @@ export async function exercise({ home, profile, digest, rollback }) {
     env.DSH_ENTERPRISE_SHELL = '1';
     await run(() => shellLogin(origin, password));
     delete env.DSH_ENTERPRISE_SHELL;
-    if (['api', 'shell', 'chat', 'admin'].includes(process.env.STAGE)) {
+    if (['api', 'shell', 'chat', 'admin', 'projects'].includes(process.env.STAGE)) {
       const { exerciseApi } = await import('./product-api.mjs');
       const actions = ['chat.personal.create', 'chat.personal.read', 'chat.personal.send'];
       for (const t of policy.tenants) {
@@ -472,7 +472,7 @@ export async function exercise({ home, profile, digest, rollback }) {
         };
         await exerciseApi({ run, sign, me, api, save, policy, env, origin: () => origin, audit, localSession, registry });
         await run(() => browserLogin(origin, secrets, true));
-        if (['shell', 'chat', 'admin'].includes(process.env.STAGE)) {
+        if (['shell', 'chat', 'admin', 'projects'].includes(process.env.STAGE)) {
           const { exerciseShell } = await import('./product-shell.mjs');
           env.DSH_ENTERPRISE_SHELL = '1';
           await run(async () => exerciseShell({ origin, browser: await launchBrowser(), store, password }));
@@ -486,7 +486,7 @@ export async function exercise({ home, profile, digest, rollback }) {
             console.log('Shell disabled: assets refused and authenticated M33 catalog retained');
           });
         }
-        if (['chat', 'admin'].includes(process.env.STAGE)) {
+        if (['chat', 'admin', 'projects'].includes(process.env.STAGE)) {
           const { exerciseHistory } = await import('./product-history.mjs');
           const { exerciseReconnect } = await import('./product-reconnect.mjs');
           const { exerciseRecovery } = await import('./product-recovery.mjs');
@@ -505,7 +505,7 @@ export async function exercise({ home, profile, digest, rollback }) {
             await exerciseRecovery({ ...context, browser, store, rollback, fixtureState, revertPolicy: () => grant(actions) });
           } finally { await browser.close(); }
         }
-        if (process.env.STAGE === 'admin') {
+        if (['admin', 'projects'].includes(process.env.STAGE)) {
           const { exerciseAdmin } = await import('./product-admin.mjs');
           env.DSH_ENTERPRISE_ADMIN = '1';
           const browser = await launchBrowser();
@@ -514,7 +514,15 @@ export async function exercise({ home, profile, digest, rollback }) {
           } finally { await browser.close(); }
         }
         const sample = inspectStores(store, audit);
-        if (process.env.STAGE === 'admin') {
+        if (process.env.STAGE === 'projects') {
+          const { exerciseProjects } = await import('./product-projects.mjs');
+          const browser = await launchBrowser();
+          try {
+            await exerciseProjects({ run, sign, me, api, origin: () => origin, policy, save, user, browser, password,
+              passwordHash, env, store, fixtureState, audit });
+          } finally { await browser.close(); }
+        }
+        if (['admin', 'projects'].includes(process.env.STAGE)) {
           const { exerciseMigration } = await import('./product-migration.mjs');
           const offline = join(profile, 'node_modules/@duiba/dsh-web-enterprise/lib/offline.mjs');
           delete env.DSH_ENTERPRISE_ADMIN;

@@ -408,7 +408,7 @@ export function mountAdmin(session: Session): void {
     const simple = el('input', { type: 'checkbox' })
     simple.id = simpleId
     simple.checked = value.simple
-    const simpleLabel = el('label', { class: 'admin-field-label', text: 'Simplify navigation (hide optional administration and audit buttons)' })
+    const simpleLabel = el('label', { class: 'admin-field-label', text: 'Simplify navigation (hide optional administration, audit, project and Agent controls)' })
     simpleLabel.setAttribute('for', simpleId)
     const save = el('button', { class: 'btn-primary', type: 'submit', text: 'Save preferences' })
     save.id = 'admin-preferences-save'

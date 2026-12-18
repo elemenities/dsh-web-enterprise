@@ -1,4 +1,4 @@
-// M33.B pure projection for personal Chat. Normalizes verified rc.1 worker
+// Pure projection for Chat and restricted Standard. Normalizes rc.1 worker
 // frames (session.event and delta) from ONE session into a detached,
 // display-safe Snapshot per packages/contracts/chat.ts. No HTTP, no SSE, no
 // native IDs, no raw envelope exposure; every emitted field is presentation
@@ -97,6 +97,7 @@ export class PromptProof {
 }
 
 export class Projection {
+  constructor(private readonly preset: 'chat' | 'standard' = 'chat') {}
   #status: Snapshot['status'] = 'running';
   #cursor = 0;          // next durable seq
   #draft = '';          // live assistant text only, never durable
@@ -158,6 +159,14 @@ export class Projection {
     const frame: PendingEvent = { type: raw.type, seq: raw.seq, data: raw.data };
     if (frame.seq < this.#cursor) return; // replay of applied history
     if (Object.hasOwn(IGNORABLE, frame.type)) { this.#advance(frame); return; }
+    // Only audited native echoes, never requests. The scoped Cordis
+    // waterfalls, not replayed log entries, are the sole interaction source.
+    if (this.preset === 'standard' && (
+      (frame.type === 'tool/call' && (frame.data.name === 'format_note' || frame.data.name === 'subagent')) ||
+      frame.type === 'tool/result' ||
+      (frame.type === 'approval/asked' && frame.data.toolName === 'format_note') ||
+      (frame.type === 'approval/decided' && ['allowed-once', 'rejected', 'cancelled', 'unavailable'].includes(String(frame.data.outcome)))
+    )) { this.#advance(frame); return; }
     if (!Object.hasOwn(CONTENT, frame.type)) {
       if (ignorable) { this.#advance(frame); return; }
       throw new Error('interactive request refused');

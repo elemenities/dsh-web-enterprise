@@ -10,9 +10,10 @@ export async function exerciseAdmin({ run, sign, me, api, origin, policy, save, 
   const chat = ['chat.personal.create', 'chat.personal.read', 'chat.personal.send'];
   const personal = 'settings.personal';
   const role = (group, ...allow) => ({ group, allow, deny: [] });
-  north.enabled = [...chat, personal, 'role.manage', 'audit.read', 'agent.personal.run', 'project.list', 'project.read', 'chat.temporary.create'];
+  const agent = ['agent.personal.run', 'model.local.use', 'tool.format_note.use'];
+  north.enabled = [...chat, personal, 'role.manage', 'audit.read', ...agent, 'project.list', 'project.read', 'chat.temporary.create'];
   north.roles = [role('employees', ...chat, personal), role('admins', 'role.manage', 'audit.read'),
-    role('agents', 'agent.personal.run'), role('members', 'project.list', 'project.read')];
+    role('agents', ...agent), role('members', 'project.list', 'project.read')];
   north.accounts.push({ ...local, subject: 'agent', name: 'Agent only', groups: ['agents'] },
     { ...local, subject: 'member', name: 'Project member', groups: ['members'] });
   south.enabled = [...chat, 'audit.read'];

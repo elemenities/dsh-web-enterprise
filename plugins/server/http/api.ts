@@ -8,6 +8,8 @@ import { Refusal } from '../auth/authority.js'
 import { confirmation, preferences, proposal } from '../../../packages/contracts/admin.js'
 import type { Administration } from '../rbac/admin.js'
 import type { Caller, Chat } from '../conversation/chat.js'
+import { projectChange, projectCreate, upload, removeFile, saveArtifact, workSend, answer } from '../../../packages/contracts/projects.js'
+import type { Work } from '../conversation/work.js'
 
 const cancel = z.strictObject({ attempt: z.uuid() })
 const title = z.string().trim().max(100).regex(/^[^\p{Cc}]*$/u)
@@ -23,10 +25,12 @@ async function body<T>(req: IncomingMessage, schema: z.ZodType<T>, limit = 24_57
   if (!length || req.headers['content-type'] !== 'application/json' || req.headers['transfer-encoding']) throw invalid()
   if (length > limit) throw new ApiError(413, 'too_large')
   req.setTimeout(5000, () => req.destroy())
+  const decoder = new TextDecoder('utf-8', { fatal: true })
   let text = ''
-  req.setEncoding('utf8')
-  for await (const chunk of req) text += chunk
-  try { return schema.parse(JSON.parse(text)) } catch { throw invalid() }
+  try {
+    for await (const chunk of req) text += decoder.decode(chunk, { stream: true })
+    return schema.parse(JSON.parse(text + decoder.decode()))
+  } catch { throw invalid() }
 }
 
 function presentation(id: string, turn: { view: Snapshot; attempt: string }) {
@@ -69,6 +73,41 @@ async function stream(req: IncomingMessage, res: ServerResponse, who: Caller, id
   }
 }
 
+async function workRoute(req: IncomingMessage, who: Caller, work: Work, url: string) {
+  const get = req.method === 'GET'
+  if (!get && req.method !== 'POST') throw denied()
+  const { projects } = work
+  const project = /^\/api\/v1\/projects(?:\/([a-f0-9-]{36})(?:\/(work|artifacts|files)(?:\/([a-f0-9-]{36}))?)?)?$/.exec(url)
+  const turn = /^\/api\/v1\/work(?:\/([a-f0-9-]{36})(?:\/(messages|answer|cancel))?)?$/.exec(url)
+  const id = project?.[1] ?? turn?.[1]
+  const file = project?.[3]
+  if ((id && !z.uuid().safeParse(id).success) || (file && !z.uuid().safeParse(file).success)) throw denied()
+  if (project) {
+    if (!id) return get ? projects.list(who) : projects.create(who, (await body(req, projectCreate)).name)
+    if (project[2] === 'files') {
+      if (get) return file ? projects.download(who, id, file) : projects.files(who, id)
+      if (file) {
+        const { version, confirm } = await body(req, removeFile)
+        if (confirm !== file) throw invalid()
+        return projects.remove(who, id, version, file)
+      }
+      const { version, name, text } = await body(req, upload, 65_536)
+      return projects.put(who, id, version, name, text)
+    }
+    if (file) throw denied()
+    if (!project[2]) return get ? projects.detail(who, id) : projects.change(who, id, await body(req, projectChange))
+    if (project[2] === 'work' && get) return work.list(who, id)
+    if (project[2] === 'artifacts' && !get) return work.artifact(who, id, await body(req, saveArtifact))
+  }
+  if (turn) {
+    if (get && !turn[2]) return id ? work.read(who, id) : work.list(who)
+    if (!get && (!id || turn[2] === 'messages')) return work.send(who, id, await body(req, workSend))
+    if (!get && id && turn[2] === 'answer') return work.respond(who, id, await body(req, answer))
+    if (!get && id && turn[2] === 'cancel') return work.respond(who, id, await body(req, cancel))
+  }
+  throw denied()
+}
+
 export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: Chat | undefined,
   admin: Administration | undefined, caller: (request: string) => Caller) {
   const request = randomUUID()
@@ -83,6 +122,17 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, chat: 
     who = caller(request)
     who.access()
     const url = req.url ?? ''
+    if (chat?.work && /^\/api\/v1\/(?:projects|work)(?:\/|$)/.test(url)) {
+      action = url.startsWith('/api/v1/projects') ? 'project.request' : 'work.request'
+      const value = await workRoute(req, who, chat.work, url)
+      who.access()
+      const status = value === undefined ? 204 : req.method === 'POST' &&
+        (url === '/api/v1/work' || url.endsWith('/messages')) ? 202 : 200
+      who.audit(action, status, '')
+      if (status === 204) res.writeHead(status).end()
+      else json(status, value)
+      return
+    }
     if (admin && (url.startsWith('/api/v1/admin/') || url === '/api/v1/preferences')) {
       action = 'admin.request'
       let value: unknown

@@ -18,7 +18,7 @@ const key = (account: Tenant['accounts'][number]) => userKey(account.issuer, acc
 const templates: { name: string; allow: Permission[] }[] = [
   { name: 'Chat user', allow: ['chat.personal.create', 'chat.personal.read', 'chat.personal.send', 'chat.search',
     'chat.personal.update', 'chat.personal.delete', 'settings.personal'] },
-  { name: 'Personal agent', allow: ['agent.personal.run'] },
+  { name: 'Personal agent', allow: ['agent.personal.run', 'model.local.use', 'tool.format_note.use'] },
   { name: 'Project member', allow: ['project.list', 'project.read'] },
 ]
 

@@ -18,6 +18,18 @@ const assistant = (seq, turn, value = '') => event(seq, 'assistant/message', {
 });
 const fresh = () => new Projection();
 
+test('only restricted Standard accepts note audit records, never an actionable replay', () => {
+  const view = new Projection('standard');
+  const note = frame(event(0, 'approval/asked', { toolName: 'format_note' }));
+  assert.throws(() => fresh().push(note), /refused/);
+  view.push(note);
+  for (const [type, data] of [['approval/asked', { toolName: 'shell' }], ['approval/request', { toolName: 'format_note' }],
+    ['tool/call', { name: 'shell' }], ['approval/decided', { outcome: 'always' }]]) {
+    assert.throws(() => view.push(frame(event(1, type, data, { ignorable: true }))), /refused/);
+  }
+  assert.deepEqual(view.snapshot(), { cursor: 1, status: 'running', messages: [], draft: '' });
+});
+
 test('Stop before user/message requires a matching native inbox claim and user abort', () => {
   const id = randomUUID();
   const queue = event(0, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [{ id }] });

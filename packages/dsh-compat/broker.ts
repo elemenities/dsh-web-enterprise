@@ -21,6 +21,10 @@ const patch = [
   { id: 'preset-chat', config: { id: 'chat', order: 2, plugins: [
     { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'You are a chat assistant.', complete: true, includeRuntimeContext: false } },
   ] } },
+  // Replace the stock Standard plugin list, including shell and delegation.
+  { id: 'preset-standard', config: { id: 'standard', order: 1, plugins: [
+    { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'You are a notes assistant.', complete: true, includeRuntimeContext: false } },
+  ] } },
   ...['hmr', 'mcp-manager', 'session-log-deepseek', 'plugin-package-inventory-deepseek', 'session-telemetry-otel', 'otel',
     'command-feedback', 'creation-recommendations', 'plugin-recommendations', 'sdk-jsonrpc-server'].map(id => ({ id, disabled: true })),
   { insert: ['model', 'worker'].map(id => ({ id: `enterprise-${id}`, name: `file:///opt/runtime/plugin/${id}.mjs` })) },
@@ -39,8 +43,13 @@ type Binding = { tenant: string; owner: string; session: string; attempt: string
 const bindingOf = ({ tenant, owner, session }: Binding) =>
   createHash('sha256').update(JSON.stringify([tenant, owner, session])).digest('hex')
 
+const interaction = z.strictObject({ kind: z.literal('interaction'), request: z.uuid(), action: z.enum(['question', 'approval']) })
+const managed = z.strictObject({ kind: z.literal('managed'), workspace: z.uuid() })
 type Job = Binding & {
-  operation: Operation; signal: AbortSignal; verifyMessage?: string
+  project?: string; workspace?: string; mode?: 'chat' | 'standard'; title?: string
+  managed?(workspace: string): void
+  ask?(action: 'question' | 'approval', request: string, reply: (value: string) => void): void
+  operation: Operation | 'register' | 'rename' | 'unregister'; signal: AbortSignal; verifyMessage?: string
   check(): void; prompt?: { text: string; messageId: string }; cancel?: AbortSignal
   opened?(view: Snapshot): void
   publish(view: Snapshot): void
@@ -112,18 +121,23 @@ export class Broker {
     rmSync(store, { recursive: true })
   }
 
-  async execute(job: Job): Promise<Snapshot> {
+  async execute(job: Job & { managed(workspace: string): void }): Promise<void>
+  async execute(job: Job & { operation: Operation }): Promise<Snapshot>
+  async execute(job: Job): Promise<Snapshot | void> {
     job.check()
     const { session, operation } = job
-    const binding = bindingOf(job)
+    const binding = job.project
+      ? createHash('sha256').update(JSON.stringify(['project', job.tenant, job.project])).digest('hex')
+      : bindingOf(job)
     const store = join(this.root, binding)
-    if (operation === 'create') {
+    const allocate = operation === 'register' || (operation === 'create' && !job.project)
+    if (allocate) {
       mkdirSync(store, { mode: 0o700 })
       writeFileSync(join(store, 'allocation'), job.attempt, { flag: 'wx', mode: 0o600 })
     }
     privateDirectory(store)
     const state = join(store, 'state')
-    if (operation === 'create') {
+    if (allocate) {
       mkdirSync(state, { mode: 0o700 })
       mkdirSync(join(state, 'work'), { mode: 0o700 })
       mkdirSync(join(state, 'dsh/profiles'), { recursive: true, mode: 0o700 })
@@ -136,9 +150,12 @@ export class Broker {
       const { stdout } = await executeFile(this.#docker, [...endpoint, 'run', ...restricted, ...mount(state, '/state'),
         image, '/usr/bin/cat', '/state/dsh/storages/workspace.json'], { env: {}, timeout: 5000, maxBuffer: 65536 })
       const { unit, global, tables } = JSON.parse(stdout)
+      const expected = job.workspace && job.workspace !== 'retired' ? [z.uuid().parse(job.workspace)] : []
       if (unit.name !== 'workspace' || unit.version !== 2 || global.initialized !== true || global.pendingMutation ||
-          !Array.isArray(global.workspaceIds) || global.workspaceIds.length || Object.keys(tables.workspaces).length) {
-        throw new Error('invalid personal registry')
+          JSON.stringify(global.workspaceIds) !== JSON.stringify(expected) ||
+          JSON.stringify(Object.keys(tables.workspaces)) !== JSON.stringify(expected) ||
+          (expected[0] && tables.workspaces[expected[0]].path !== '/state/work')) {
+        throw new Error('invalid registry')
       }
       job.check()
     }
@@ -166,7 +183,9 @@ export class Broker {
         '-e', 'DSH_AGENTS_HOME=/state/agents', '-e', 'DSH_PERMISSION_MODE=read-only', '-e', 'NARB_DISABLE_NATIVE_CACHE=1',
         '-e', 'DSH_TELEMETRY_DISABLED=1', '-e', `ENTERPRISE_SESSION=${session}`, '-e', `ENTERPRISE_OPERATION=${operation}`,
         ...(job.verifyMessage ? ['-e', `ENTERPRISE_RECOVERY=${job.verifyMessage}`] : []),
-        '-e', `M24_SESSION=${session}`, '-e', 'M26_MODE=chat', image, '/usr/bin/timeout', '-s', 'KILL', '30s',
+        '-e', `ENTERPRISE_WORKSPACE=${job.workspace ?? 'personal'}`,
+        ...(job.title ? ['-e', `ENTERPRISE_TITLE=${job.title}`] : []),
+        '-e', `M24_SESSION=${session}`, '-e', `M26_MODE=${job.mode ?? 'chat'}`, image, '/usr/bin/timeout', '-s', 'KILL', '30s',
         '/usr/bin/node', '/opt/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '--profile', 'sdk-preset',
         '--patch', '/opt/runtime/plugin/patch.json',
       ]
@@ -212,6 +231,26 @@ export class Broker {
             send({ kind: 'open' })
             continue
           }
+          if (phase === 'opened' && job.managed) {
+            const { workspace } = managed.parse(value)
+            if (job.operation !== 'register' && workspace !== job.workspace) throw new Error('registry mismatch')
+            job.managed(workspace)
+            phase = 'done'
+            child.stdin.end()
+            continue
+          }
+          if (phase === 'live' && job.mode === 'standard' && job.ask) {
+            const event = interaction.safeParse(value)
+            if (event.success) {
+              const { action, request } = event.data
+              job.ask(action, request, value => {
+                job.check()
+                if (phase !== 'live' || child.stdin.writableEnded) throw new Error('expired interaction')
+                send({ kind: 'answer', action, request, value })
+              })
+              continue
+            }
+          }
           const { kind, view } = frame.parse(value)
           if (phase === 'opened' && kind === 'opened') {
             if (job.prompt) {
@@ -231,8 +270,10 @@ export class Broker {
           child.stdin.end()
         }
       }
-      if (await closed !== 0 || !result || pending) throw new Error('worker unavailable')
+      if (await closed !== 0 || phase !== 'done' || pending) throw new Error('worker unavailable')
       job.check()
+      if (job.managed) return
+      if (!result) throw new Error('missing snapshot')
       return result
     } finally {
       job.signal.removeEventListener('abort', revoke)

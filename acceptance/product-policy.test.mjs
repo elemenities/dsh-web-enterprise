@@ -140,9 +140,9 @@ test('resolve: no implicit content for administrative roles', () => {
 
 test('permits: own personal resources pass every gate', () => {
   const p = policy([tenant('north', ['chat.personal.create', 'chat.personal.read', 'chat.personal.send',
-    'chat.search', 'chat.temporary.create', 'agent.personal.run'], [
+    'chat.search', 'chat.temporary.create', 'agent.personal.run', 'model.local.use', 'tool.format_note.use'], [
     role('staff', ['chat.personal.create', 'chat.personal.read', 'chat.personal.send', 'chat.search',
-      'chat.temporary.create', 'agent.personal.run']),
+      'chat.temporary.create', 'agent.personal.run', 'model.local.use', 'tool.format_note.use']),
   ], [account('alice', 'Alice', ['staff'])])]);
   const access = resolve(p, identity('alice', ['staff']));
   assert.ok(access);
@@ -235,7 +235,7 @@ test('permits: temporary retention requires availability and the separate grant'
   assert.ok(!permits(g, 'chat.temporary.create', own, off));
 });
 
-test('permits: projects denied until explicit membership is supported', () => {
+test('permits: project eligibility never grants tenant-wide access', () => {
   const p = policy([tenant('north', ['project.list', 'project.read', 'chat.personal.read'], [
     role('staff', ['project.list', 'project.read', 'chat.personal.read']),
   ], [account('alice', 'Alice', ['staff'])])]);
@@ -245,13 +245,14 @@ test('permits: projects denied until explicit membership is supported', () => {
   const project = { tenant: 'north', owner: 'project-1', scope: 'tenant', retention: 'persistent' };
   assert.ok(!permits(access, 'project.list', project, availability()));
   assert.ok(!permits(access, 'project.read', project, availability()));
+  assert.deepEqual(capabilities(access, availability()), ['chat.personal.read', 'project.list', 'project.read']);
 });
 
 test('capabilities: only usable own actions, sorted, no foreign grants', () => {
   const p = policy([tenant('north', ['chat.personal.create', 'chat.personal.read', 'chat.personal.send',
-    'chat.search', 'chat.temporary.create', 'agent.personal.run', 'role.manage', 'project.list'], [
+    'chat.search', 'chat.temporary.create', 'agent.personal.run', 'role.manage', 'project.list', 'model.local.use', 'tool.format_note.use'], [
     role('staff', ['chat.personal.create', 'chat.personal.read', 'chat.personal.send', 'chat.search',
-      'chat.temporary.create', 'agent.personal.run', 'role.manage', 'project.list']),
+      'chat.temporary.create', 'agent.personal.run', 'role.manage', 'project.list', 'model.local.use', 'tool.format_note.use']),
   ], [account('alice', 'Alice', ['staff'])])]);
   const access = resolve(p, identity('alice', ['staff']));
   assert.ok(access);
@@ -270,7 +271,7 @@ test('capabilities: only usable own actions, sorted, no foreign grants', () => {
   assert.ok(!capabilities(access, nativeOff).includes('chat.personal.create'));
   // Admin without adminApproved sees no administrative capability.
   assert.ok(!result.includes('role.manage'));
-  // Project actions never surface.
+  // List without read does not grant navigation.
   assert.ok(!result.includes('project.list'));
   // Retention unavailable: temporary creation is not advertised; persistent
   // creation stays usable.

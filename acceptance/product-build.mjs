@@ -16,6 +16,12 @@ const inputs = {
   'packages/contracts/identity.ts': 'packages/contracts/identity.ts',
   'packages/contracts/chat.ts': 'packages/contracts/chat.ts',
   'packages/contracts/admin.ts': 'packages/contracts/admin.ts',
+  'packages/contracts/projects.ts': 'packages/contracts/projects.ts',
+  'packages/dsh-compat/standard.ts': 'packages/dsh-compat/standard.ts',
+  'plugins/server/conversation/projects.ts': 'plugins/server/conversation/projects.ts',
+  'plugins/server/conversation/work.ts': 'plugins/server/conversation/work.ts',
+  'plugins/client/shell/projects.ts': 'plugins/client/shell/projects.ts',
+  'plugins/client/shell/projects.css': 'plugins/client/shell/projects.css',
   'packages/migration/offline.mjs': 'packages/migration/offline.mjs',
   'plugins/server/rbac/admin.ts': 'plugins/server/rbac/admin.ts',
   'plugins/client/shell/admin.ts': 'plugins/client/shell/admin.ts',
@@ -64,12 +70,12 @@ function verify(source, inventory, pins) {
 }
 
 const builds = ['a', 'b'];
-if (['chat', 'admin'].includes(process.env.STAGE)) builds.push('m34');
+if (['chat', 'admin', 'projects'].includes(process.env.STAGE)) builds.push('m34');
 for (const id of builds) {
   const prior = id === 'm34';
   const pins = prior ? versions.shellProfile : versions.productBuild;
   const inventory = Object.keys(inputs).filter(file => !prior ||
-    !/\/(history\.ts|admin\.ts|admin\.css|offline\.mjs)$/.test(file));
+    !/\/(history\.ts|admin\.ts|admin\.css|offline\.mjs|projects\.ts|projects\.css|standard\.ts|work\.ts)$/.test(file));
   const dir = join(runtime, id);
   const cwd = join(dir, 'source');
   const output = join(dir, 'package');

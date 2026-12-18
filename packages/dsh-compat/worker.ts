@@ -1,17 +1,14 @@
-// M33.B private Chat worker plugin. One Cordis service inside a disposable,
-// non-root worker (ADR-002): exactly one native session, fixed /state/work
-// cwd, the unregistered chat preset and the single approved m24/local route.
-// The controller speaks a fixed private stdio line protocol; only detached,
-// contract-shaped snapshots leave this process. No tools, approvals, paths,
-// presets, providers or history targets are selectable from the wire, and
-// every snapshot is produced by the frozen Projection, never by raw frames.
+// One server assignment per isolated Cordis worker: a registry mutation
+// or one session. The controller selects the store, preset and native IDs.
+// Only detached snapshots and single-use interaction handles leave stdio.
 import { createInterface } from 'node:readline'
 import { freezeMessage, MessageId } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-app-boot'
-import type {} from '@deepseek-ai/dsh-workspace'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { standard } from './standard.js'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { Snapshot } from '../contracts/chat.js'
@@ -19,7 +16,6 @@ import { Projection, PromptProof } from './projection.js'
 import { verifyIsolation } from './isolation.js'
 
 const CWD = '/state/work'
-const PRESET = 'chat'
 const PAGE = 64
 const LIMIT = 4096
 const MAX_TEXT = 4096
@@ -29,9 +25,12 @@ type Wire =
   | { kind: 'open' }
   | { kind: 'prompt'; text: string; messageId: string }
   | { kind: 'cancel' }
+  | { kind: 'answer'; request: string; action: 'question' | 'approval'; value: string }
 // Outbound frames carry only contract snapshots; errors carry no content.
 type Out =
   | { kind: 'ready'; session: string }
+  | { kind: 'managed'; workspace: string }
+  | { kind: 'interaction'; request: string; action: 'question' | 'approval' }
   | { kind: 'opened' | 'live' | 'final'; view: Snapshot }
   | { kind: 'error' }
 // Transient frame shape used only between the event hook and the frozen
@@ -47,27 +46,40 @@ function send(frame: Out): void {
 }
 
 export const name = 'enterprise-chat-worker'
-export const inject = ['agents', 'agentPresets', 'sessionPersistence', 'workspaceRegistry', 'llm', 'appReady']
+export const inject = ['agents', 'agentPresets', 'sessionPersistence', 'workspaceRegistry', 'llm', 'appReady',
+  'tools', 'approval', 'userQuestions']
 
 export function apply(ctx: Context): void {
   const raw = process.env.ENTERPRISE_SESSION
   const assignment = process.env.ENTERPRISE_OPERATION
   const recovery = process.env.ENTERPRISE_RECOVERY
-  if (recovery !== undefined && (assignment !== 'history' || !UUID.test(recovery))) throw new Error('invalid recovery')
-  if (!raw || !UUID.test(raw) ||
-      (assignment !== 'create' && assignment !== 'resume' && assignment !== 'history')) {
-    // Fail the composition closed; a worker never serves an invalid assignment.
+  const mode = process.env.M26_MODE
+  const registration = process.env.ENTERPRISE_WORKSPACE
+  const title = process.env.ENTERPRISE_TITLE
+  const management = assignment === 'register' || assignment === 'rename' || assignment === 'unregister'
+  if (!raw || !UUID.test(raw) || !registration || (mode !== 'chat' && mode !== 'standard') ||
+      (!management && assignment !== 'create' && assignment !== 'resume' && assignment !== 'history') ||
+      (assignment === 'register' ? registration !== 'new' : !UUID.test(registration) &&
+        (management || (registration !== 'personal' && !(registration === 'retired' && assignment === 'history')))) ||
+      (recovery !== undefined && (assignment !== 'history' || registration !== 'personal' || mode !== 'chat' || !UUID.test(recovery)))) {
     throw new Error('worker assignment invalid')
   }
+  const preset = mode
+  const workspace = registration
   const session = SessionId(raw)
+  const interaction = preset === 'standard' ? standard(ctx, session, send) : undefined
   ctx.on('llm/stream', (options, next) => {
-    if (options.tools?.length || options.provider !== 'm24' || options.model !== 'local') throw new Error('request refused')
+    const tools = options.tools ?? []
+    if (options.provider !== 'm24' || options.model !== 'local' ||
+        (interaction ? tools.length !== 1 || tools[0]?.name !== 'format_note' : tools.length !== 0)) {
+      throw new Error('request refused')
+    }
     return next()
   })
 
-  const projection = new Projection()
+  const projection = new Projection(preset)
   let handle: AgentHandle | undefined
-  let phase: 'waiting' | 'idle' | 'turn' | 'settling' | 'done' = 'waiting'
+  let phase: 'waiting' | 'opening' | 'idle' | 'turn' | 'settling' | 'done' = 'waiting'
   let replaying = false
   // Live frames observed while the cold replay holds the drain are applied
   // after it, so resume-seeded records are never missed or double-applied.
@@ -79,7 +91,7 @@ export function apply(ctx: Context): void {
   function verifySelection(agent: Agent): void {
     const route = agent.model.current()
     if (agent.session.id !== session || agent.session.header.cwd !== CWD ||
-        ctx.agentPresets.presetForSession(agent.session) !== PRESET ||
+        ctx.agentPresets.presetForSession(agent.session) !== preset ||
         route?.provider !== 'm24' || route.model !== 'local') {
       throw new Error('selection refused')
     }
@@ -87,7 +99,8 @@ export function apply(ctx: Context): void {
 
   const setup = async (agentCtx: Context, agent: Agent): Promise<void> => {
     verifySelection(agent)
-    await ctx.agentPresets.mount(agentCtx, PRESET)
+    await ctx.agentPresets.mount(agentCtx, preset)
+    interaction?.attach(agentCtx, agent)
   }
 
   // Cold, bounded, contiguous replay of this session only. Pages of 64 up to
@@ -96,7 +109,7 @@ export function apply(ctx: Context): void {
     const reader = await ctx.sessionPersistence.open(session, 'read')
     try {
       const header = reader.header
-      if (header.id !== session || header.agentPreset !== PRESET || header.cwd !== CWD ||
+      if (header.id !== session || header.agentPreset !== preset || header.cwd !== CWD ||
           header.origin || header.isSeeded || header.parentSession) {
         throw new Error('history refused')
       }
@@ -133,6 +146,28 @@ export function apply(ctx: Context): void {
 
   async function runOpen(): Promise<void> {
     if (phase !== 'waiting') throw new Error('phase')
+    phase = 'opening'
+    const registry = ctx.workspaceRegistry
+    const entries = registry.list()
+    const project = entries[0]
+    if (UUID.test(workspace)) {
+      if (entries.length !== 1 || !project || project.id !== workspace || project.path !== CWD) throw new Error('wrong registration')
+    } else if (entries.length) throw new Error('unexpected registration')
+    if (management) {
+      if (!title || title.length > 64) throw new Error('invalid title')
+      let id: string
+      if (assignment === 'register') id = (await registry.create(CWD, title)).id
+      else {
+        if (!project) throw new Error('missing registration')
+        id = project.id
+        if (assignment === 'rename') await project.setTitle(title)
+        else if (!await registry.delete(WorkspaceId(id))) throw new Error('unregister refused')
+      }
+      phase = 'done'
+      send({ kind: 'managed', workspace: id })
+      return
+    }
+    if (project && project.sessionIds.includes(session) !== (assignment !== 'create')) throw new Error('session mismatch')
     replaying = true
     try {
       if (assignment !== 'history') {
@@ -145,7 +180,7 @@ export function apply(ctx: Context): void {
         const next = assignment === 'create'
           ? await ctx.agents.create({
               sessionId: session,
-              meta: { cwd: CWD, agentPreset: PRESET },
+              meta: { cwd: CWD, agentPreset: preset },
               agentOptions: { provider: 'm24', model: 'local' },
               setup,
             })
@@ -156,15 +191,16 @@ export function apply(ctx: Context): void {
             })
         try {
           verifySelection(next.agent)
-          if (ctx.agentPresets.composedPreset(next.agent.ctx) !== PRESET) throw new Error('composition refused')
+          if (ctx.agentPresets.composedPreset(next.agent.ctx) !== preset) throw new Error('composition refused')
           await ctx.sessionPersistence.flush()
+          if (project && assignment === 'create') await project.attachSession(session)
         } catch (error) {
           try { await next.dispose() } catch { /* the original refusal stands */ }
           throw error
         }
         handle = next
       }
-      if (ctx.workspaceRegistry.list().length) throw new Error('unexpected workspace')
+      if (project ? !project.sessionIds.includes(session) : registry.list().length) throw new Error('unexpected workspace')
       await replay(projection)
       for (const frame of buffered) projection.push(frame)
       buffered.length = 0
@@ -207,7 +243,7 @@ export function apply(ctx: Context): void {
     try {
       await handle?.agent.whenIdle()
       await ctx.sessionPersistence.flush()
-      const durable = new Projection()
+      const durable = new Projection(preset)
       await replay(durable, promptId)
       const live = projection.snapshot()
       const verified = durable.snapshot()
@@ -290,6 +326,12 @@ export function apply(ctx: Context): void {
         case 'prompt':
           try { runPrompt(frame.text, frame.messageId) } catch { fail() }
           break
+        case 'answer':
+          try {
+            if (!interaction || phase !== 'turn') throw new Error('no pending request')
+            interaction.answer(frame)
+          } catch { fail() }
+          break
         case 'cancel':
           try { runCancel() } catch { fail() }
           break
@@ -319,6 +361,12 @@ function parse(line: string): Wire | undefined {
   if (!isObject(value)) return undefined
   const kind = value.kind
   if (kind === 'open' || kind === 'cancel') return Object.keys(value).length === 1 ? { kind } : undefined
+  if (kind === 'answer' && Object.keys(value).length === 4) {
+    const { request, action, value: reply } = value
+    if (typeof request !== 'string' || !UUID.test(request) || typeof reply !== 'string' ||
+        (action !== 'question' && action !== 'approval')) return undefined
+    return { kind, action, request, value: reply }
+  }
   if (kind === 'prompt') {
     if (Object.keys(value).length !== 3) return undefined
     const { text, messageId } = value

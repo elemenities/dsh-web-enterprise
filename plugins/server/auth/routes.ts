@@ -5,7 +5,7 @@ import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type { WebAdmission } from '@deepseek-ai/dsh-host-webserver'
 import { z } from 'zod'
 import type { Availability, Identity } from '../../../packages/contracts/identity.js'
-import { capabilities } from '../rbac/policy.js'
+import { capabilities, userKey } from '../rbac/policy.js'
 import { Administration } from '../rbac/admin.js'
 import { Authority, opaque, Refusal } from './authority.js'
 import { LocalLogin, oidc } from './providers.js'
@@ -60,11 +60,16 @@ export function mount(ctx: Context, path: string) {
   const root = process.env.DSH_ENTERPRISE_CHAT
   let chat: Chat | undefined
   if (root !== undefined) {
-    try { chat = new Chat(new Broker(root)) }
+    try {
+      chat = new Chat(new Broker(root), process.env.DSH_ENTERPRISE_PROJECTS === '1'
+        ? tenant => authority.current().tenants.find(t => t.id === tenant)?.accounts
+          .filter(a => !a.disabled).map(a => userKey(a.issuer, a.subject)) ?? []
+        : undefined)
+    }
     catch { ctx.logger.warn('enterprise: personal Chat unavailable') }
     ctx.effect(() => () => chat?.close(), 'enterprise: native Chat')
   }
-  const content = chat ? chatAvailable : disabled
+  const content = chat?.work?.available ?? (chat ? chatAvailable : disabled)
   const admin = process.env.DSH_ENTERPRISE_ADMIN === '1' ? new Administration(authority, path, content) : undefined
   if (admin) ctx.effect(() => () => admin.close(), 'enterprise: policy writer')
   if (root !== undefined || shell || admin) {

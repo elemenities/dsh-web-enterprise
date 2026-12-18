@@ -6,6 +6,7 @@ import { ApiError, type Snapshot, type Submission } from '../../../packages/cont
 import type { Access, Availability, Permission } from '../../../packages/contracts/identity.js'
 import { Broker } from '../../../packages/dsh-compat/broker.js'
 import { permits } from '../rbac/policy.js'
+import { Work } from './work.js'
 import { initializeHistory, listHistory, changeHistory, type HistoryChange, type HistoryFilter } from './history.js'
 
 const actions = new Set<Permission>(['chat.personal.create', 'chat.personal.read', 'chat.personal.send',
@@ -35,7 +36,8 @@ export class Chat {
   readonly #reading = new Map<string, Promise<Snapshot>>()
   readonly #writes = new Set<Promise<void>>()
   readonly #lifetime = new AbortController()
-  constructor(private readonly broker: Broker) {
+  readonly work?: Work
+  constructor(private readonly broker: Broker, roster?: (tenant: string) => readonly string[]) {
     const path = join(broker.root, 'catalog.sqlite')
     const lock = join(broker.root, 'controller.sqlite')
     const fresh = readdirSync(broker.root).length === 0
@@ -68,6 +70,7 @@ export class Chat {
       const previous = db.prepare('SELECT launch FROM controller WHERE slot=1').get()
       const launch = broker.drain(previous?.launch as string | undefined)
       db.prepare('INSERT OR REPLACE INTO controller VALUES (1,?)').run(launch)
+      if (roster) this.work = new Work(db, broker, roster, available, this.#lifetime.signal)
       // Claims and ownership committed together before spawning. A worker
       // cannot receive a prompt until publication. Preserve receipts even
       // for interrupted opens, so retries cannot create another session.
@@ -94,7 +97,7 @@ export class Chat {
     this.#lifetime.abort()
     // Keep the catalog open until the workers have released their mounts
     // and each interrupted attempt has recorded its terminal outcome.
-    await Promise.allSettled([...this.#writes, ...this.#reading.values()])
+    await Promise.allSettled([...this.#writes, ...this.#reading.values(), this.work?.close()])
     this.#db.close()
     this.#lease.close()
   }

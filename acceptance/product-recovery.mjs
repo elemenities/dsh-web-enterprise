@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -133,17 +133,27 @@ export async function exerciseRecovery({ browser, run, sign, me, api, origin, st
     await page.locator('#message').press('Enter');
     await page.locator('article.assistant.draft').waitFor();
     const watching = new URL(page.url()).hash.slice('#chat/'.length);
-    // Observe the ownership transaction before the fourth worker can open.
-    const request = post(cookie, abandoned).then(() => 'accepted', error => error.name);
+    // Do not poll SQLite while the fourth reservation is committing: a
+    // concurrent reader can prevent the controller's exclusive commit lock.
+    // The broker creates boot only after commit, before launching DSH.
+    const existing = new Set(readdirSync(store));
+    const request = post(cookie, abandoned).then(() => 'accepted', error => error);
     const deadline = Date.now() + 5000;
+    let created;
     do {
-      await delay(5);
-      allocation = find(abandoned.key);
-    } while (!allocation && Date.now() < deadline);
+      const outcome = await Promise.race([request, delay(5)]);
+      if (outcome instanceof Error) throw outcome;
+      assert.notEqual(outcome, 'accepted', 'fourth worker opened before crash injection');
+      created = readdirSync(store).find(name => !existing.has(name) && /^[a-f0-9]{64}$/.test(name)
+        && existsSync(join(store, name, 'boot')));
+    } while (!created && Date.now() < deadline);
+    assert.ok(created, 'fourth worker did not begin startup');
+    allocation = find(abandoned.key);
     assert.equal(allocation?.published, 0);
     assert.ok(allocation.owner && allocation.tenant && allocation.session);
+    assert.equal(created, binding(allocation));
     crash();
-    assert.equal(await request, 'TypeError', 'connection was not interrupted');
+    assert.ok(await request instanceof TypeError, 'connection was not interrupted');
     await page.locator('#login').waitFor();
     assert.equal(await page.locator('#transcript article').count(), 0);
     await page.context().close();

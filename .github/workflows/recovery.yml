@@ -48,7 +48,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Exercise installed Stillroom administration, migration and Chat recovery
-        run: bash acceptance/product.sh admin
+      - name: Exercise installed projects, approvals, administration, migration and Chat recovery
+        run: bash acceptance/product.sh projects
       - name: Verify pinned runtime, isolated workers, browser and restore
         run: bash compatibility/m29/verify.sh

@@ -12,7 +12,8 @@ const https = z.string().refine(value => {
 const permission = z.enum(['chat.personal.create', 'chat.personal.read', 'chat.personal.send', 'chat.search',
   'chat.personal.update', 'chat.personal.delete',
   'chat.temporary.create', 'agent.personal.run', 'project.list', 'project.read', 'project.create',
-  'settings.personal', 'role.manage', 'audit.read'])
+  'project.manage', 'project.chat.run', 'project.agent.run', 'file.read', 'file.write',
+  'model.local.use', 'tool.format_note.use', 'settings.personal', 'role.manage', 'audit.read'])
 export const grants = z.array(permission).max(64)
 export const role = z.strictObject({ group: identifier, allow: grants, deny: grants })
 export const assignment = z.strictObject({ id: identifier, groups: z.array(identifier).max(64) })

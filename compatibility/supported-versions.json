@@ -227,7 +227,7 @@
     "packedPluginIntegrity": "sha512-zQcHkqC53C8pISfCfkMyVaP33bHTH4qrcryFz3/bBXPWVhH6HBUXa3G35D3iR06fosf88W1q890tMr+h/HFy1A==",
     "cutover": "BLOCKED"
   },
-  "productBuild": {
+  "adminProfile": {
     "milestone": "M36",
     "referenceCommit": "783f522ec3d3d05b6db510d9e0fc5e92931a1bae",
     "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m36.0",
@@ -238,6 +238,19 @@
     "buildLockSha256": "28e95951c37a8fb94811cc478581ce6d6338f0734830f49a44ee147d8c391a15",
     "sourceSha256": "11715f0601febe638c90bde2808d5a77cca7e694a2d3dad2068764058dff1409",
     "packedPluginIntegrity": "sha512-CS388ho4qKEKUDSXvFAFKDAX4yeoxYY5eFIYlw9nTtreqvBsGkfsFfrG/oqCsho1j67PUUpEWYXkyd1TmkSEvg==",
+    "cutover": "BLOCKED"
+  },
+  "productBuild": {
+    "milestone": "M37",
+    "referenceCommit": "a84f7cc953e5c93415db79dc4e7f17ce177f9a72",
+    "package": "@duiba/dsh-web-enterprise@0.1.0-rc.6-m37.0",
+    "profile": "enterprise",
+    "runtime": "0.3.0-rc.1",
+    "verification": "bash acceptance/product.sh projects",
+    "hostChecks": { "linux-x64": "PASS", "darwin-arm64": "NOT RUN", "darwin-x64": "NOT RUN" },
+    "buildLockSha256": "28e95951c37a8fb94811cc478581ce6d6338f0734830f49a44ee147d8c391a15",
+    "sourceSha256": "c8449353477e3f6e047877f1e6d2da4a139d3d2529453ef0303f11f831ff1f8d",
+    "packedPluginIntegrity": "sha512-fm83VeyqW6+oAZV+tSIM9SYeCrUUWVpE8viIdUD43jWYmo6uxTGcnLa4bKElzcb1XWsBP2NlhsbhamGfDCMFtg==",
     "cutover": "BLOCKED"
   },
   "acceptedPair": null,
@@ -261,11 +274,13 @@
     "docs/verification/M34.md",
     "docs/verification/M35.md",
     "docs/verification/M36.md",
+    "docs/verification/M37.md",
     "docs/upgrades/M29-recovery.md",
     "docs/upgrades/M29-parent.md",
     "docs/upgrades/M29-runtime.md"
   ],
   "limitations": [
+    "M37 restricts Projects and Standard to isolated Linux x64 development with a synthetic model, one controller, a text-only vault and one approval-gated note tool. No live migration, native Mac worker, instruction loading, delegation or production use.",
     "M36 verifies opt-in, single-writer administration and a stopped synthetic migration on Linux x64. Imported history and project ACLs are not served. No supported live migration, native Mac qualification or release.",
     "M35 verifies single-host personal Chat history, logical deletion and crash recovery on isolated Linux x64 only. Native logs are retained. No Mac worker, live inference, distributed fencing or production approval.",
     "M34 adds an opt-in Stillroom shell to the private enterprise profile. Chromium desktop and mobile viewports on Linux x64 only; no native Mac, Docker Desktop, live issuer or production inference qualification.",

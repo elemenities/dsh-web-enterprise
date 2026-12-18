@@ -1,5 +1,6 @@
 import { mountChat, type Session } from './chat.js'
 import { mountAdmin } from './admin.js'
+import { mountProjects } from './projects.js'
 
 const get = (id: string) => document.getElementById(id)!
 const root = '/api/v1/'
@@ -98,8 +99,11 @@ function mount(session: Session) {
   const controls = get('controls')
   controls.hidden = !['role.manage', 'audit.read', 'settings.personal'].some(action => actions.has(action))
   if (!controls.hidden) mountAdmin(session)
-  sidebar.hidden = menu.hidden = get('chat').hidden
-  get('denied').hidden = !sidebar.hidden
+  const work = actions.has('project.list') || actions.has('agent.personal.run')
+  get('work-controls').hidden = !work
+  if (work) mountProjects(session)
+  sidebar.hidden = menu.hidden = get('chat').hidden && !work
+  get('denied').hidden = !get('chat').hidden
 }
 
 const expired = 'Your access changed or expired. Sign in again.'

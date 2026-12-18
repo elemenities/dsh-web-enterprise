@@ -25,6 +25,13 @@ export function resolve(policy: Policy, identity: Identity): Access | undefined 
       for (const action of role.allow) if (tenant.enabled.includes(action)) grants.add(action)
     }
     for (const role of roles) for (const action of role.deny) grants.delete(action)
+    // The restricted Standard preset always exposes the note tool. An
+    // incomplete grant must not admit that preset, even on a direct resume.
+    if (!grants.has('model.local.use')) grants.delete('project.chat.run')
+    if (!grants.has('model.local.use') || !grants.has('tool.format_note.use')) {
+      grants.delete('agent.personal.run')
+      grants.delete('project.agent.run')
+    }
     if (!account.adminApproved) {
       grants.delete('role.manage')
       grants.delete('audit.read')
@@ -76,7 +83,12 @@ export function capabilities(access: Access, available: Availability): Permissio
       scope: action === 'role.manage' || action === 'audit.read' ? 'tenant' : 'personal',
       retention: action === 'chat.temporary.create' ? 'temporary' : 'persistent',
     }
-    if (permits(access, action, resource, available)) result.push(action)
+    // Navigation eligibility only. Projects.require checks the actual membership
+    // and requested operation; no project grant authorizes a tenant resource.
+    if (action.startsWith('project.') || action.startsWith('file.')) {
+      if (available.native.has(action) && available.environment.has(action) &&
+          access.grants.has('project.read') && access.grants.has('project.list')) result.push(action)
+    } else if (permits(access, action, resource, available)) result.push(action)
   }
   return result.sort()
 }
